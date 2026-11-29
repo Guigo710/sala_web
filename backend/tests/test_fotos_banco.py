@@ -92,7 +92,7 @@ def test_migration_0003_sobe_e_desce_com_fotos_antigas(db, sala_id):
                 )
             )
             assert armazenamento == "e"  # SET STORAGE EXTERNAL
-        command.downgrade(cfg, "-1")
+        command.downgrade(cfg, "0002")  # desce a 0004 e a 0003
         with engine.connect() as conn:
             assert not {"conteudo", "tipo_mime", "tamanho"} & _colunas_fotos(conn)
             assert conn.scalar(text("SELECT count(*) FROM fotos_sala")) == 1  # linha preservada

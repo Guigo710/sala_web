@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.models import GrupoRecorrencia, Reserva
-from tests.conftest import TERCA_REF
+from tests.conftest import TERCA_REF, aprovar, aprovar_grupo
 
 
 def semana(k: int) -> str:
@@ -164,11 +164,15 @@ def test_grupo_visivel_so_para_dono_e_admin(client, relogio, semestre_ref, admin
 
 # ---------------------------------------------------------------- cancelamento avulsa
 @pytest.fixture
-def reserva_terca(client, relogio, professor, sala_id, aulas):
-    """Reserva do professor na terça de referência, 3ª aula (09:30–10:20); criada às 06:00."""
+def reserva_terca(client, relogio, admin, professor, sala_id, aulas):
+    """Reserva do professor na terça de referência, 3ª aula (09:30–10:20); pedida às 06:00 e aprovada pelo admin.
+
+    (Pendente, ela expiraria às 09:30; a pendente tem testes próprios em test_aprovacao_leitura.py.)
+    """
     r = client.post("/reservas", headers=professor, json={"sala_id": sala_id, "data": TERCA_REF.isoformat(), "horario_ids": [aulas["manha"][2]]})
     assert r.status_code == 201, r.text
-    return r.json()
+    assert r.json()["status"] == "pendente"
+    return aprovar(client, admin, r.json()["id"])
 
 
 @pytest.mark.parametrize(("hora", "status", "codigo"), [("09:29", 200, None), ("09:30", 422, "RESERVA_JA_INICIADA"), ("15:00", 422, "RESERVA_JA_INICIADA")])
@@ -222,10 +226,13 @@ def test_motivo_longo_e_corpo_opcional(client, relogio, professor, reserva_terca
 
 # ---------------------------------------------------------------- cancelamento de grupo
 @pytest.fixture
-def grupo_4_semanas(client, relogio, semestre_ref, professor, corpo):
+def grupo_4_semanas(client, relogio, semestre_ref, admin, professor, corpo):
+    """Série de 4 semanas pedida pelo professor e aprovada inteira pelo admin."""
     r = client.post("/reservas/recorrentes", headers=professor, json={**corpo, "datas": [semana(k) for k in range(4)]})
     assert r.status_code == 201, r.text
-    return r.json()["grupo"]
+    decisao = aprovar_grupo(client, admin, r.json()["grupo"]["id"])
+    assert len(decisao["aprovadas_ids"]) == 4
+    return decisao["grupo"]
 
 
 @pytest.mark.parametrize("quem", ["professor", "admin"])
@@ -238,7 +245,7 @@ def test_cancelar_grupo_so_futuras(client, request, relogio, grupo_4_semanas, qu
     assert r.json()["canceladas"] == 2 and r.json()["grupo_recorrencia_id"] == grupo_4_semanas["id"]
     detalhe = client.get(f"/reservas/grupos/{grupo_4_semanas['id']}", headers=headers).json()
     assert [(x["data"], x["status"]) for x in detalhe["reservas"]] == [
-        (semana(0), "ativa"), (semana(1), "ativa"), (semana(2), "cancelada"), (semana(3), "cancelada"),
+        (semana(0), "aprovada"), (semana(1), "aprovada"), (semana(2), "cancelada"), (semana(3), "cancelada"),
     ]
     assert sorted(r.json()["reservas_ids"]) == sorted(x["id"] for x in detalhe["reservas"][2:])
     assert detalhe["grupo"]["ocorrencias_ativas"] == 2 and detalhe["grupo"]["total_ocorrencias"] == 4

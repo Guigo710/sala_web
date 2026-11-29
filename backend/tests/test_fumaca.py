@@ -242,6 +242,7 @@ def test_cancelar_reserva_ja_iniciada(client, db, professor, admin, sala_id, aul
         horario_inicio_id=aulas_manha[0],
         horario_fim_id=aulas_manha[0],
         quantidade_aulas=1,
+        status="aprovada",
         criado_por_id=prof.id,
     )
     db.add(ontem)
@@ -256,6 +257,27 @@ def test_cancelar_reserva_ja_iniciada(client, db, professor, admin, sala_id, aul
     assert r.status_code == 422 and r.json()["codigo"] == "RESERVA_JA_INICIADA"
     r = client.post(f"/reservas/{ontem.id}/cancelar", headers=admin)
     assert r.status_code == 200 and r.json()["status"] == "cancelada"
+
+
+def test_solicitacao_de_ontem_expirou(client, db, professor, admin, sala_id, aulas_manha):
+    """Pendente cujo início passou: ninguém cancela nem decide (409 SOLICITACAO_EXPIRADA)."""
+    from datetime import time
+
+    from app.core.tempo import hoje
+    from app.models import Professor, Reserva
+
+    prof = db.query(Professor).filter_by(rm="prof01").one()
+    ontem = Reserva(
+        sala_id=sala_id, professor_id=prof.id, data=hoje() - timedelta(days=1), inicio=time(7, 30), fim=time(8, 20),
+        horario_inicio_id=aulas_manha[0], horario_fim_id=aulas_manha[0], quantidade_aulas=1, criado_por_id=prof.id,
+    )
+    db.add(ontem)
+    db.commit()
+    assert ontem.status == "pendente"
+    assert client.get(f"/reservas/{ontem.id}").json()["status"] == "expirada"
+    for headers, rota in ((professor, "cancelar"), (admin, "cancelar"), (admin, "aprovar"), (admin, "recusar")):
+        r = client.post(f"/reservas/{ontem.id}/{rota}", headers=headers)
+        assert (r.status_code, r.json()["codigo"]) == (409, "SOLICITACAO_EXPIRADA"), rota
 
 
 def test_upload_foto(client, admin, sala_id):

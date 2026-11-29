@@ -188,3 +188,18 @@ def novo_professor(client, admin):
 def aulas(client):
     """{'manha': [ids por ordem], 'tarde': [...], 'noite': [...]}"""
     return {t: [h["id"] for h in client.get("/horarios", params={"turno": t}).json()] for t in ("manha", "tarde", "noite")}
+
+
+# ---------------------------------------------------------------- rodada 6: aprovação (ADR-0011)
+def aprovar(client: TestClient, admin_headers: dict[str, str], reserva_id: int) -> dict:
+    """Admin aprova a solicitação pendente (o professor não reserva mais direto)."""
+    r = client.post(f"/reservas/{reserva_id}/aprovar", headers=admin_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "aprovada"
+    return r.json()
+
+
+def aprovar_grupo(client: TestClient, admin_headers: dict[str, str], grupo_id: int, **corpo) -> dict:
+    r = client.post(f"/reservas/grupos/{grupo_id}/aprovar", headers=admin_headers, json=corpo or None)
+    assert r.status_code == 200, r.text
+    return r.json()

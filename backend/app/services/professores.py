@@ -14,6 +14,7 @@ _FKS_VINCULOS = (
     "reservas_professor_id_fkey",
     "reservas_criado_por_id_fkey",
     "reservas_cancelada_por_id_fkey",
+    "reservas_decidida_por_id_fkey",
     "grupos_recorrencia_professor_id_fkey",
     "grupos_recorrencia_criado_por_id_fkey",
 )
@@ -97,7 +98,12 @@ def excluir(db: Session, professor_id: int, admin: Professor) -> None:
     tem_vinculo = db.scalar(
         select(
             exists().where(
-                or_(Reserva.professor_id == pid, Reserva.criado_por_id == pid, Reserva.cancelada_por_id == pid)
+                or_(
+                    Reserva.professor_id == pid,
+                    Reserva.criado_por_id == pid,
+                    Reserva.cancelada_por_id == pid,
+                    Reserva.decidida_por_id == pid,
+                )
             )
             | exists().where(or_(GrupoRecorrencia.professor_id == pid, GrupoRecorrencia.criado_por_id == pid))
         )
