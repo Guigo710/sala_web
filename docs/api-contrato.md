@@ -2,8 +2,9 @@
 
 Responsável: Atlas. **Forge implementa e Pixel consome exatamente este documento.**
 Mudanças no contrato só via ticket `Responsável: Atlas`. Regras de negócio detalhadas: `.scratch/reserva-salas/spec.md`.
-Versão: **1.5** (2026-11-29). O que mudou desde a 1.0 está no §7 (Histórico).
+Versão: **1.6** (2026-11-29). O que mudou desde a 1.0 está no §7 (Histórico).
 Rodada 6 (1.5): reservas passam a precisar de **aprovação do admin** (ADR-0011): status novos (§2.3), fila e decisões (§4.11).
+1.6: só esclarecimentos do §4.11 (ticket 90), sem mudança de código.
 
 Sumário
 1. Convenções gerais
@@ -599,6 +600,9 @@ pendente. Só entram ocorrências com status efetivo `pendente` (as já expirada
   `recorrente` (o contrário).
 - `primeira_data` / `ultima_data` / `pendentes`: das ocorrências **pendentes** do item.
 - `expira_em`: início (`data + inicio`, ISO com fuso) da ocorrência pendente mais próxima: é a urgência do item.
+- O item vem sempre **completo**, com todas as ocorrências pendentes da série, mesmo com o filtro `de`/`ate` da fila
+  (1.6): o filtro só escolhe quais itens aparecem; `reservas`, `pendentes`, `primeira_data`, `ultima_data` e
+  `expira_em` não são recortados pelo período. O admin decide a série inteira (§4.11).
 - `observacao`: a da reserva (numa série, a das ocorrências, que é a mesma).
 
 ---
@@ -1093,7 +1097,7 @@ Query (todas opcionais, combinadas com **E**):
 | `sala_id` | int, repetível | item da sala em qualquer uma delas |
 | `professor_id` | int | item cujo dono (`professor`) é ele |
 | `tipo` | `avulsa` \| `recorrente` | só esse tipo |
-| `de`, `ate` | date | item com alguma ocorrência pendente com `data` em `[de, ate]` (cada um pode vir sozinho; `ate < de` → `422 INTERVALO_INVALIDO`) |
+| `de`, `ate` | date | item com alguma ocorrência pendente com `data` em `[de, ate]` (cada um pode vir sozinho; `ate < de` → `422 INTERVALO_INVALIDO`). Só escolhe o item: ele vem com **todas** as pendentes da série (§3.14, 1.6) |
 | `ordem` | `urgencia` (padrão) \| `chegada` | `urgencia`: `expira_em` ascendente, depois `criado_em`, depois id; `chegada`: `criado_em` ascendente (quem pediu primeiro), depois `expira_em` |
 
 `200` → `Solicitacao[]` (§3.14). Sem paginação (a fila é pequena). Só ocorrências com status efetivo `pendente`;
@@ -1117,9 +1121,12 @@ Ordem das checagens: `404` → status efetivo:
 |---|---|
 | `pendente` | sala ativa (senão `422 SALA_INATIVA`) e conta do professor ativa (senão `422 PROFESSOR_INATIVO`) → aprova. Nunca dá conflito: a pendente já segurava o horário. |
 | `expirada` | `409 SOLICITACAO_EXPIRADA` "O horário desta solicitação já começou; ela expirou e o horário foi liberado." (se estava gravada `pendente`, o backend grava `expirada` e faz `commit` antes de responder) |
-| `aprovada` | `409 SOLICITACAO_JA_APROVADA` |
-| `recusada` | `409 SOLICITACAO_RECUSADA` |
+| `aprovada` | `409 SOLICITACAO_JA_APROVADA` "Esta reserva já foi aprovada. Para desfazer a aprovação, cancele a reserva." |
+| `recusada` | `409 SOLICITACAO_RECUSADA` "Esta solicitação já foi recusada pelo administrador." |
 | `cancelada` | `409 RESERVA_JA_CANCELADA` (o professor desistiu) |
+
+Os textos de `detail` acima (1.6) valem para todas as rotas que devolvem esses códigos (aprovar, recusar, cancelar,
+§4.10). O Pixel mostra o `detail` como veio.
 
 #### `POST /reservas/{id}/recusar`
 Corpo opcional:
@@ -1144,7 +1151,9 @@ Corpo opcional:
 - Uma transação, com a trava da sala; linhas trancadas por `id`. Pendentes já vencidas são gravadas `expirada` e
   não entram em nenhuma lista.
 - Sala inativa → `422 SALA_INATIVA`; conta do professor inativa → `422 PROFESSOR_INATIVO` (nada é gravado; o admin
-  pode recusar a série).
+  pode recusar a série). Essas duas checagens só valem quando sobra **pelo menos uma** ocorrência a aprovar (1.6):
+  se todas as pendentes estão em `recusar_ids`, a operação é uma recusa e responde `200` mesmo com a sala ou a conta
+  inativa, como `POST /reservas/grupos/{grupo_id}/recusar`.
 - Sem nenhuma pendente no grupo → `200` com listas vazias (a fila do Pixel se atualiza; não é erro).
 
 `200` (`DecisaoGrupo`):
@@ -1224,8 +1233,8 @@ Campo `motivo_recusa` em qualquer `Reserva`: só o dono e admin o veem preenchid
 | 422 | `DATA_PASSADA` | Início da reserva já passou |
 | 422 | `AULAS_NAO_SEGUIDAS` | Aulas de turnos diferentes, com buraco na ordem, ou inativas |
 | 422 | `AULA_INVALIDA_NO_DIA` | Aula não vale no dia da semana da data |
-| 422 | `SALA_INATIVA` | Reserva em sala inativa, ou aprovação de solicitação em sala desativada depois do pedido (1.5) |
-| 422 | `PROFESSOR_INATIVO` | Admin reservando para conta inativa, ou aprovando solicitação de conta inativa (1.5) |
+| 422 | `SALA_INATIVA` | Reserva em sala inativa, ou aprovação de solicitação em sala desativada depois do pedido (1.5); na série, só se sobra ocorrência a aprovar (1.6) |
+| 422 | `PROFESSOR_INATIVO` | Admin reservando para conta inativa, ou aprovando solicitação de conta inativa (1.5); na série, só se sobra ocorrência a aprovar (1.6) |
 | 422 | `SEM_SEMESTRE` | Recorrência sem semestre contendo `data_inicio` |
 | 422 | `DATA_FORA_DA_SERIE` | Data enviada não pertence à série semanal |
 | 422 | `RESERVA_FORA_DO_GRUPO` | `recusar_ids` com reserva que não é ocorrência do grupo (1.5) |
@@ -1243,6 +1252,17 @@ Respostas `503` só existem em `GET /saude` (corpo `{"status": "erro"}`, fora do
 ---
 
 ## 7. Histórico de mudanças
+
+### 1.6 (2026-11-29): lacunas do §4.11 achadas na implementação (ticket 90)
+Só esclarecimentos: o backend da rodada 6 já se comporta assim (Forge) e o Pixel não precisa mudar nada.
+- `POST /reservas/grupos/{grupo_id}/aprovar`: `422 SALA_INATIVA` e `422 PROFESSOR_INATIVO` só quando sobra pelo menos
+  uma ocorrência a aprovar. Com todas as pendentes em `recusar_ids`, a operação é uma recusa e responde `200`, como a
+  recusa da série, que nunca exigiu sala/conta ativa (§4.11, §6).
+- Fila (`GET /reservas/solicitacoes`): `de`/`ate` só escolhem os itens; o item continua com todas as ocorrências
+  pendentes da série (`reservas`, `pendentes`, `primeira_data`, `ultima_data`, `expira_em`), porque o admin decide a
+  série inteira (§3.14, §4.11).
+- Textos de `detail`: `SOLICITACAO_JA_APROVADA` "Esta reserva já foi aprovada. Para desfazer a aprovação, cancele a
+  reserva."; `SOLICITACAO_RECUSADA` "Esta solicitação já foi recusada pelo administrador." (§4.11).
 
 ### 1.5 (2026-11-29): reservas com aprovação do admin (ADR-0011) e registros do ticket 71
 Mudanças que **exigem código** (Forge 80–84, Pixel 85–88, Sentinela 89):

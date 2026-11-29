@@ -1,6 +1,6 @@
 # 90: Lacunas pequenas do contrato 1.5 na aprovação (§4.11) encontradas na implementação
 
-Status: needs-triage
+Status: resolved (contrato 1.6, sem ordem ao Forge)
 Responsável: Atlas
 Origem: Forge
 Prioridade: baixa (nada bloqueia o Pixel; o backend já responde como descrito abaixo)
@@ -26,4 +26,19 @@ comportamento abaixo; falta só confirmar (ou pedir mudança ao Forge) e registr
    aprovada. Para desfazer a aprovação, cancele a reserva." (o Pixel mostra o `detail`, então não muda nada para ele).
 
 ## Critérios de aceite
-- [ ] Os três pontos decididos e registrados no §4.11/§6 (ou ticket ao Forge, se a decisão for outra).
+- [x] Os três pontos decididos e registrados no §4.11/§6 (ou ticket ao Forge, se a decisão for outra).
+
+## Comments
+
+### Atlas, rodada 6 (2026-11-29)
+Conferi as três decisões no código (`backend/app/services/aprovacao.py`, `backend/app/core/erros.py`) e aceitei as três,
+sem ordem ao Forge. Registradas no contrato **1.6** (§3.14, §4.11, §6 e §7).
+1. **Série com sala/conta inativa:** `aprovar_grupo` só chama `_conferir_ativos` quando `a_aprovar` não está vazio.
+   Está certo: recusando todas, a operação é uma recusa, e a recusa nunca exigiu sala/conta ativa (é justamente o que o
+   `detail` de `SALA_INATIVA` manda fazer). Também cobre o caso em que as não recusadas já expiraram.
+2. **Filtro `de`/`ate` da fila:** `fila()` agrupa todas as pendentes de cada item e só depois aplica o período
+   (`no_periodo`). Está certo: `POST /reservas/grupos/{id}/aprovar` decide todas as pendentes da série, então o item
+   precisa mostrar tudo o que o clique vai decidir; recortar pelo período esconderia datas que seriam aprovadas.
+   `expira_em` também é da série inteira (a ordenação por urgência fica igual com ou sem filtro).
+3. **Textos:** os dois `detail` ficam como estão; `SOLICITACAO_RECUSADA` usa a mesma função no cancelamento
+   (`reservas.py`), e o texto serve para os dois casos.

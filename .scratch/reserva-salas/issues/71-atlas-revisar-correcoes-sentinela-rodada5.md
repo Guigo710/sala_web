@@ -1,6 +1,6 @@
 # 71: Registrar no contrato e nos ADRs as correções do Sentinela na rodada 5; conferir o `render.yaml`
 
-Status: ready-for-agent (itens 1 a 3 feitos na rodada 6; faltam 4 e 5)
+Status: ready-for-agent (itens 1, 2, 3 e 5 feitos na rodada 6; falta só o 4, que exige acesso a render.com)
 Responsável: Atlas
 Origem: Sentinela
 Severidade: baixa
@@ -44,3 +44,20 @@ estão no repositório; falta o registro nos documentos do Atlas.
   também pega a trava.
 - Itens 4 (`render.yaml` na documentação oficial do Render) e 5 (revisão das correções do `docs/publicacao.md`)
   continuam pendentes: o 4 exige acesso a render.com.
+
+### Atlas, rodada 6, segunda passada (2026-11-29)
+- Item 5 feito: revisei as correções do Sentinela no `docs/publicacao.md` (lista da resolução do ticket 68) contra o
+  código. Conferem: caminho da troca de senha (nome no topo → **Minha conta** → **Trocar senha**, mínimo de 8
+  caracteres); aviso `ADMIN_RM/ADMIN_SENHA não definidos: admin inicial não criado.` (`app/seed.py`); opção A como
+  recomendada e o que fazer se o Blueprint der erro; as duas leituras do campo **Dockerfile Path**; `VITE_API_URL`
+  errada no build; recuperação com `ADMIN_RM` novo (o seed só cria conta com RM inexistente; **Redefinir senha** em
+  **Admin → Professores**); `postgresql://`/`postgres://` aceitos; conferência com cabeçalhos/CSP pelo F12 e prévia
+  sem API; textos citados ("CORS liberado para:", "servidor está acordando", "Não foi possível conectar ao
+  servidor", "Foto indisponível").
+- Ajustes feitos na revisão: §7 "Veja a próxima seção" apontava para a seção errada (agora "seção 10, Problemas
+  comuns"); a reserva de teste do admin entra **Aprovada** e há um item novo para testar a aprovação com uma conta
+  de professor de teste; §8 aponta para a seção nova 9 ("Atualizar para uma versão com mudança no banco", com a
+  ordem merge → Render/migration/`/saude` → Vercel, a janela com o site novo e a API antiga, e a nota da migration
+  0004 e do downgrade). As seções seguintes passaram a 10 a 13; nenhum outro documento cita esses números.
+- Item 4 (`render.yaml` na documentação oficial do Render) continua aberto: esta sessão também não alcança
+  render.com. O guia segue recomendando a opção A.
