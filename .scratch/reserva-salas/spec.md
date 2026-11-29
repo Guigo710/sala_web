@@ -3,7 +3,8 @@
 Status: ready-for-agent
 Responsável: Atlas
 Fonte da verdade: `decisoes.md` (se algo aqui contradiz, vale `decisoes.md`).
-Contrato da API: `docs/api-contrato.md`. Termos: `GLOSSARY.md`. Decisões técnicas: `docs/adr/`.
+Contrato da API: `docs/api-contrato.md` (1.5). Termos: `GLOSSARY.md`. Decisões técnicas: `docs/adr/`.
+Rodada 6: reservas com **aprovação do admin** (RN10, RN11; ADR-0011). Substitui o fluxo em que o professor reservava direto.
 
 ## 1. Problema
 
@@ -14,15 +15,16 @@ reservas semanais.
 
 O sistema web resolve isso com: catálogo de ambientes com fotos, equipamentos e softwares; agenda
 visível; reserva por aulas (slots da grade) com bloqueio de conflito garantido no banco; reserva
-semanal recorrente até o fim do semestre com prévia de conflitos.
+semanal recorrente até o fim do semestre com prévia de conflitos. Desde a rodada 6, o pedido do professor é uma
+**solicitação** que a coordenação aprova ou recusa; o horário fica segurado enquanto ela decide.
 
 ## 2. Usuários
 
 | Perfil | Quem é | O que faz |
 |---|---|---|
 | **Visitante** (sem login) | Qualquer pessoa na rede da escola | Consulta ambientes, fotos, equipamentos, softwares, grade de horários e agenda (sem ver RM). |
-| **Professor** (`papel = professor`) | Docente com conta criada pelo admin | Tudo do visitante + reserva (avulsa e recorrente), vê e cancela as próprias reservas, troca a própria senha. |
-| **Admin** (`papel = admin`) | Coordenação/secretaria | Tudo do professor + CRUD de ambientes, fotos, equipamentos, softwares, professores, horários e semestres; cancela qualquer reserva; pode reservar em nome de um professor. |
+| **Professor** (`papel = professor`) | Docente com conta criada pelo admin | Tudo do visitante + **solicita** reservas (avulsa e recorrente), que ficam pendentes até o admin decidir; vê e cancela as próprias reservas e solicitações; vê o motivo de uma recusa; troca a própria senha. |
+| **Admin** (`papel = admin`) | Coordenação/secretaria | Tudo do professor + CRUD de ambientes, fotos, equipamentos, softwares, professores, horários e semestres; **aprova ou recusa solicitações** (fila por urgência, contador no menu); cancela qualquer reserva; reserva (já aprovada) inclusive em nome de um professor. |
 
 Não há autocadastro: só o admin cria contas. O primeiro admin vem de variáveis de ambiente no seed.
 
@@ -36,9 +38,9 @@ Não há autocadastro: só o admin cria contas. O primeiro admin vem de variáve
 
 ### Reserva
 - **H05** Como professor, quero entrar com RM e senha.
-- **H06** Como professor, quero reservar um ambiente numa data escolhendo uma ou várias aulas seguidas do mesmo turno.
-- **H07** Como professor, quero reservar um ambiente toda semana (mesmo dia da semana e mesmas aulas) até o fim do semestre, vendo antes quais datas estão em conflito, e escolher reservar só as livres ou desistir.
-- **H08** Como professor, quero ver "Minhas reservas" (futuras e passadas) e cancelar uma ocorrência ou todas as ocorrências futuras de uma recorrência.
+- **H06** Como professor, quero solicitar um ambiente numa data escolhendo uma ou várias aulas seguidas do mesmo turno, e que o horário fique segurado para mim enquanto o admin não responde. (Rodada 6: antes reservava direto.)
+- **H07** Como professor, quero solicitar um ambiente toda semana (mesmo dia da semana e mesmas aulas) até o fim do semestre, vendo antes quais datas estão em conflito (inclusive as seguradas por solicitações de outros, "aguardando aprovação"), e escolher pedir só as livres ou desistir.
+- **H08** Como professor, quero ver "Minhas reservas" (futuras e passadas) com a situação de cada uma (aguardando aprovação, aprovada, recusada com o motivo, expirada, cancelada) e cancelar uma ocorrência ou todas as ocorrências futuras de uma recorrência, estejam pendentes ou aprovadas.
 - **H09** Como professor, quero trocar minha senha.
 
 ### Administração
@@ -49,7 +51,16 @@ Não há autocadastro: só o admin cria contas. O primeiro admin vem de variáve
 - **H14** Como admin, quero criar e editar contas de professores (inclusive outros admins), redefinir senha e desativar contas.
 - **H15** Como admin, quero editar a grade de aulas (turno, ordem, início, fim, dias da semana).
 - **H16** Como admin, quero cadastrar semestres letivos (nome, início, fim).
-- **H17** Como admin, quero cancelar qualquer reserva a qualquer momento e reservar em nome de um professor.
+- **H17** Como admin, quero cancelar qualquer reserva a qualquer momento e reservar em nome de um professor; minhas reservas já nascem aprovadas.
+
+### Aprovação (rodada 6)
+- **H18** Como admin, quero ver a fila de solicitações pendentes ordenada por urgência (a que começa antes primeiro), filtrando por ambiente, professor, tipo (avulsa/recorrente) e período, ou ordenada por chegada.
+- **H19** Como admin, quero aprovar ou recusar uma solicitação avulsa com um clique; ao recusar, posso escrever um motivo que o professor verá.
+- **H20** Como admin, quero aprovar ou recusar uma série recorrente inteira com um clique, ou recusar só algumas datas e aprovar o resto.
+- **H21** Como admin, quero ver no menu quantas solicitações estão esperando resposta.
+- **H22** Como professor, quero cancelar uma solicitação que ainda está pendente, liberando o horário.
+- **H23** Como professor, quero que um pedido sem resposta até o início da aula expire sozinho, liberando o horário, e ver isso em "Minhas reservas".
+- **H24** Como visitante ou professor, quero ver na agenda e na disponibilidade os horários "aguardando aprovação", com aparência diferente dos aprovados, sabendo que não posso pedi-los.
 
 ## 4. Regras de negócio
 
@@ -73,9 +84,10 @@ Não há autocadastro: só o admin cria contas. O primeiro admin vem de variáve
 - Uma reserva = um bloco contínuo numa data (uma linha em `reservas`).
 
 ### RN04 Conflito
-- Nunca duas reservas **ativas** do mesmo ambiente com intervalos sobrepostos na mesma data. Intervalos que apenas se tocam (fim = início) não conflitam.
-- Validação no service (mensagem amigável, lista de conflitos) **e** no banco: constraint de exclusão `EXCLUDE USING gist (sala_id WITH =, periodo WITH &&) WHERE (status = 'ativa')` (ADR-0003). Se duas requisições concorrentes passarem pelo service, o banco rejeita a segunda e a API devolve o mesmo 409.
-- Reservas canceladas não ocupam o ambiente.
+- Nunca duas reservas que **ocupam o horário** (status `pendente` ou `aprovada`, RN10) do mesmo ambiente com intervalos sobrepostos na mesma data. Intervalos que apenas se tocam (fim = início) não conflitam.
+- Validação no service (mensagem amigável, lista de conflitos com o status de cada um) **e** no banco: constraint de exclusão `EXCLUDE USING gist (sala_id WITH =, periodo WITH &&) WHERE (status IN ('pendente','aprovada'))` (ADR-0003 adendo 2, ADR-0011). Se duas requisições concorrentes passarem pelo service, o banco rejeita a segunda e a API devolve o mesmo 409. A criação pega uma trava por sala antes de conferir (ADR-0003 adendo 1).
+- A solicitação pendente segura o horário: quem pediu primeiro fica com ele até o admin decidir. Vale também para o admin, que recusa a pendente antes de reservar por cima.
+- Reservas recusadas, expiradas e canceladas não ocupam o ambiente.
 
 ### RN05 Datas válidas
 - Não se cria reserva cujo início (data + início da primeira aula) já passou. Vale para professor e admin.
@@ -87,16 +99,17 @@ Não há autocadastro: só o admin cria contas. O primeiro admin vem de variáve
 - As regras de criação (aulas válidas, ambiente ativo, início no futuro) valem para a data inicial. A data inicial
   pode estar ocupada: aparece na prévia como conflito e o professor não a reserva.
 - **Prévia** (não grava nada): lista cada data com `livre: true|false` e, se ocupada, quem ocupa.
-- **Confirmação**: o cliente envia explicitamente as datas que quer reservar (normalmente só as livres). O servidor valida que cada data pertence à série, e grava todas numa transação: se alguma ficou ocupada entre a prévia e a confirmação, nada é gravado e a API devolve 409 com os conflitos atuais (o cliente refaz a prévia).
+- **Confirmação**: o cliente envia explicitamente as datas que quer reservar (normalmente só as livres). Pedida por professor, a série inteira nasce `pendente` (RN10); pelo admin, `aprovada`. O servidor valida que cada data pertence à série, e grava todas numa transação: se alguma ficou ocupada entre a prévia e a confirmação, nada é gravado e a API devolve 409 com os conflitos atuais (o cliente refaz a prévia).
 - Todas as ocorrências gravadas compartilham um `grupo_recorrencia_id` (tabela `grupos_recorrencia`). O dono do grupo é o professor das
   reservas (não quem as criou): ele vê e cancela o grupo, mesmo quando o admin o criou em seu nome.
 
 ### RN07 Cancelamento
 - Cancelar não apaga: `status = 'cancelada'`, grava `cancelada_em`, `cancelada_por_id` e `motivo_cancelamento` opcional.
-- Professor cancela **só as próprias**, e só enquanto `agora < data + início`. Depois disso: 422 `RESERVA_JA_INICIADA`.
-- Admin cancela qualquer reserva, a qualquer hora (inclusive já iniciada ou passada).
-- Cancelar o grupo: cancela todas as ocorrências **ativas e ainda não iniciadas** do grupo (para professor e admin). Ocorrências passadas ficam como histórico. Resposta informa quantas foram canceladas.
-- Cancelar uma reserva já cancelada: 409 `RESERVA_JA_CANCELADA`.
+- Cancela-se reserva `aprovada` **ou** solicitação `pendente` (o professor desiste do pedido; o horário é liberado na hora).
+- Professor cancela **só as próprias**, e só enquanto `agora < data + início`. Depois disso: 422 `RESERVA_JA_INICIADA` (aprovada) ou 409 `SOLICITACAO_EXPIRADA` (a pendente já expirou).
+- Admin cancela qualquer reserva aprovada a qualquer hora (inclusive já iniciada ou passada), e pode cancelar uma pendente; para a pendente de outro professor, o normal é **recusar** (RN10).
+- Cancelar o grupo: cancela todas as ocorrências **pendentes ou aprovadas e ainda não iniciadas** do grupo (para professor e admin). Ocorrências passadas ficam como histórico. Resposta informa quantas foram canceladas.
+- Cancelar uma reserva já cancelada: 409 `RESERVA_JA_CANCELADA`; recusada: 409 `SOLICITACAO_RECUSADA`.
 
 ### RN08 Permissões e autenticação
 - Login com RM + senha → JWT Bearer (HS256, expira em `JWT_EXPIRA_MINUTOS`, padrão 480). Senhas com bcrypt.
@@ -107,6 +120,7 @@ Não há autocadastro: só o admin cria contas. O primeiro admin vem de variáve
 - Errar a senha atual 5 vezes em 5 minutos na troca da própria senha bloqueia a troca por 5 minutos (ADR-0007, adendo 1).
 - Admin não pode desativar a si mesmo nem remover o próprio papel de admin (422 `OPERACAO_EM_SI_MESMO`).
 - Rotas de leitura do catálogo e da agenda são públicas; a agenda pública mostra o **nome** do professor, nunca o RM.
+- Só o admin aprova e recusa solicitações (RN10). O motivo de uma recusa só aparece para o dono da reserva e para admins.
 - Matriz completa de permissões por rota: `docs/api-contrato.md`.
 
 ### RN09 Fotos
@@ -118,10 +132,36 @@ Não há autocadastro: só o admin cria contas. O primeiro admin vem de variáve
   para o banco automaticamente ao subir o backend.
 - Ordem da galeria editável; excluir foto apaga o registro (com a imagem).
 
+### RN10 Aprovação de reservas (rodada 6, ADR-0011)
+- O pedido de um professor (avulso ou recorrente) é uma **solicitação**: a reserva nasce com status `pendente`. Sem aprovação do admin não há reserva.
+- Ciclo de status:
+  ```
+  pendente ──aprovar (admin)──────────────────────────▶ aprovada ──cancelar──▶ cancelada
+  pendente ──recusar (admin, motivo opcional)─────────▶ recusada
+  pendente ──início da aula sem resposta (RN11)───────▶ expirada
+  pendente ──cancelar (dono ou admin)─────────────────▶ cancelada
+  ```
+  `recusada`, `expirada` e `cancelada` são finais. Até a rodada 5 existia `ativa`; as reservas existentes viram `aprovada` na migration.
+- `pendente` e `aprovada` **ocupam o horário** (RN04). Recusar, expirar ou cancelar libera na hora.
+- Reserva criada pelo admin, inclusive em nome de um professor, **já nasce aprovada**.
+- **Série**: o admin aprova ou recusa a série inteira com um clique, ou recusa datas específicas (por ocorrência) e aprova as demais pendentes, numa operação só. Também pode decidir ocorrência por ocorrência.
+- Aprovar exige que o ambiente e a conta do professor continuem ativos (senão 422 `SALA_INATIVA` / `PROFESSOR_INATIVO`); recusar sempre pode, enquanto pendente.
+- Aprovar ou recusar o que não está mais pendente: 409 (`SOLICITACAO_EXPIRADA`, `SOLICITACAO_JA_APROVADA`, `SOLICITACAO_RECUSADA`, `RESERVA_JA_CANCELADA`). Para desfazer uma aprovação, o admin cancela.
+- O motivo da recusa é opcional (≤ 200 caracteres) e o professor o vê em "Minhas reservas".
+- Fila do admin: um item por solicitação avulsa e um por série com alguma ocorrência pendente; ordenada por **urgência** (início da ocorrência pendente mais próxima), com opção por chegada; filtros por ambiente, professor, tipo e período. Contador de itens pendentes no menu do admin.
+- Agenda e disponibilidade mostram a pendente com aparência diferente da aprovada, com o nome do professor e nunca o RM; quem tenta o mesmo horário recebe o conflito "aguardando aprovação".
+- Sem e-mail nem notificação (fora da v1): o professor acompanha em "Minhas reservas"; o admin, pelo contador.
+
+### RN11 Expiração sem worker (ADR-0011)
+- Uma solicitação pendente **expira no início da aula** (`data + início da primeira aula`), por ocorrência: numa série, cada data expira no seu dia; as outras continuam pendentes.
+- Não há processo em segundo plano (o Render grátis dorme). A expiração é **calculada na leitura**: toda resposta e todo filtro usam o *status efetivo* (`pendente` com início já passado = `expirada`). O banco só grava `expirada` quando a linha atrapalha uma escrita (uma reserva nova que a sobrepõe, ou uma decisão/cancelamento dela). Leituras nunca escrevem.
+- Aprovar, recusar ou cancelar uma solicitação expirada: 409 `SOLICITACAO_EXPIRADA`.
+
 ## 5. Fora de escopo (v1)
 
 - Bloqueio de ambiente por manutenção.
-- Notificações, e-mail, lembretes.
+- Notificações, e-mail, lembretes (inclusive avisar o professor da aprovação/recusa).
+- Limite de solicitações pendentes por professor; aprovação automática; prazos de resposta diferentes do início da aula.
 - Relatórios, exportação PDF/CSV.
 - Autocadastro e recuperação de senha por e-mail (o admin redefine).
 - Feriados/calendário acadêmico (recorrência não pula feriados; o professor desmarca na prévia).

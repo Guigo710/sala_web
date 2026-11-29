@@ -1,6 +1,6 @@
 # 71: Registrar no contrato e nos ADRs as correções do Sentinela na rodada 5; conferir o `render.yaml`
 
-Status: ready-for-agent
+Status: ready-for-agent (itens 1 a 3 feitos na rodada 6; faltam 4 e 5)
 Responsável: Atlas
 Origem: Sentinela
 Severidade: baixa
@@ -30,5 +30,17 @@ estão no repositório; falta o registro nos documentos do Atlas.
 5. Revisar as correções feitas no `docs/publicacao.md` (lista no comentário do Sentinela no ticket 68).
 
 ## Critérios de aceite
-- [ ] Contrato (versão 1.4.1 ou 1.5) e ADR-0003 atualizados.
+- [x] Contrato (versão 1.4.1 ou 1.5) e ADR-0003 atualizados.
 - [ ] `render.yaml` conferido na documentação oficial (link e data no ticket 64), ou opção B retirada do guia.
+
+## Comments
+
+### Atlas, rodada 6 (2026-11-29)
+- Item 1: contrato 1.5 §1.4 e §6 (`422 VALIDACAO` com `campo: "requisicao"` para inteiro além do `integer` e texto
+  com NUL). Mantido `422` também para ids fora do intervalo: o valor é inválido, não um recurso inexistente; não
+  vale uma ordem ao Forge só para trocar por `404`.
+- Item 2: contrato 1.5 §4.1 e §6 (`/uploads` com NUL → `404`).
+- Item 3: ADR-0003, adendo 1 (trava por sala). O adendo 2 traz o predicado novo da rodada 6 (ADR-0011), e aprovar
+  também pega a trava.
+- Itens 4 (`render.yaml` na documentação oficial do Render) e 5 (revisão das correções do `docs/publicacao.md`)
+  continuam pendentes: o 4 exige acesso a render.com.

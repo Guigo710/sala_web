@@ -2,7 +2,8 @@
 
 Responsável: Atlas. **Forge implementa e Pixel consome exatamente este documento.**
 Mudanças no contrato só via ticket `Responsável: Atlas`. Regras de negócio detalhadas: `.scratch/reserva-salas/spec.md`.
-Versão: **1.4** (2026-11-19). O que mudou desde a 1.0 está no §7 (Histórico).
+Versão: **1.5** (2026-11-29). O que mudou desde a 1.0 está no §7 (Histórico).
+Rodada 6 (1.5): reservas passam a precisar de **aprovação do admin** (ADR-0011): status novos (§2.3), fila e decisões (§4.11).
 
 Sumário
 1. Convenções gerais
@@ -10,7 +11,7 @@ Sumário
 3. Objetos JSON
 4. Rotas
    - 4.1 Saúde e estáticos · 4.2 Auth · 4.3 Salas · 4.4 Fotos · 4.5 Equipamentos · 4.6 Softwares
-   - 4.7 Professores · 4.8 Horários de aula · 4.9 Semestres · 4.10 Reservas
+   - 4.7 Professores · 4.8 Horários de aula · 4.9 Semestres · 4.10 Reservas · 4.11 Aprovação de reservas (admin)
 5. Matriz de permissões
 6. Catálogo de códigos de erro
 7. Histórico de mudanças
@@ -46,7 +47,7 @@ Sumário
 ### 1.3 Autenticação
 - Header `Authorization: Bearer <token>`.
 - Três níveis de acesso, usados em todo o documento:
-  - **público**: não exige token. Se um token válido vier, ele é usado (ex.: `pode_cancelar`); token inválido numa rota pública é **ignorado** (tratado como visitante).
+  - **público**: não exige token. Se um token válido vier, ele é usado (ex.: `pode_cancelar`, `pode_decidir`, `motivo_recusa`); token inválido numa rota pública é **ignorado** (tratado como visitante).
   - **professor**: exige token válido de conta ativa com papel `professor` **ou** `admin`.
   - **admin**: exige token válido de conta ativa com papel `admin`.
 - Sem token / token inválido / expirado / revogado (`ver` diferente de `token_versao`, ADR-0008) / conta inativa em rota protegida → `401 NAO_AUTENTICADO`.
@@ -65,6 +66,14 @@ Campos extras, só quando indicados:
 - `conflitos` (apenas `codigo = CONFLITO_RESERVA`, status 409): lista de objetos `Conflito` (§3.12).
 
 Erros 500 seguem o mesmo envelope com `codigo = ERRO_INTERNO` e mensagem genérica (sem stack trace).
+
+Valor que passa pelo schema mas o PostgreSQL recusa (contrato 1.5, ticket 71; o backend já faz assim desde a
+rodada 5): inteiro além do `integer` do banco (ex.: `GET /salas/99999999999`, `?sala_id=3000000000`) ou texto com o
+caractere NUL (ex.: `?busca=%00`, `"rm": "a\u0000b"`) → `422 VALIDACAO` com
+`erros: [{"campo": "requisicao", "mensagem": "número grande demais ou caractere inválido"}]` e
+`detail` "Dados inválidos: valor fora do permitido." (antes era `500 ERRO_INTERNO`). O `campo` é sempre `requisicao`:
+o backend não sabe qual parâmetro foi. Ids fora do intervalo respondem `422`, não `404`. Exceção: `GET /uploads/...`
+com NUL no nome responde `404` (§4.1).
 
 Erros gerados pelo próprio framework (rota/método inexistente, corpo multipart malformado, ...) também usam o
 envelope, com os códigos genéricos do §6 (`NAO_ENCONTRADO`, `METODO_NAO_PERMITIDO`, `REQUISICAO_INVALIDA`,
@@ -90,11 +99,12 @@ leva os cabeçalhos CORS quando a origem é permitida. Sem eles o navegador esco
   (`GET /salas/{id}`, ou o item já listado) e envia o `PUT` completo com `ativo` trocado.
 
 ### 1.7 Relógio ("agora")
-- "Agora" é sempre o relógio do **servidor** no fuso `TZ` (§1.2). Os campos `passou` (disponibilidade) e
-  `pode_cancelar` (reserva) são calculados no servidor e são a referência.
+- "Agora" é sempre o relógio do **servidor** no fuso `TZ` (§1.2). Os campos `passou` (disponibilidade),
+  `pode_cancelar`, `pode_decidir` e o **status efetivo** da reserva (`pendente` que vira `expirada` no início da
+  aula, §2.4) são calculados no servidor e são a referência.
 - O cliente pode usar o próprio relógio só para **dicas de interface** (desabilitar um dia passado no calendário,
-  estimar quantas ocorrências serão canceladas). A decisão final é do servidor (`DATA_PASSADA`,
-  `RESERVA_JA_INICIADA`, contagem devolvida em `POST /reservas/grupos/{id}/cancelar`).
+  estimar quantas ocorrências serão canceladas, mostrar "expira em 2 h"). A decisão final é do servidor
+  (`DATA_PASSADA`, `RESERVA_JA_INICIADA`, `SOLICITACAO_EXPIRADA`, contagens devolvidas pelas rotas de grupo).
 
 ### 1.8 Limites de texto em credenciais
 | Campo | Limite | Fora do limite |
@@ -130,8 +140,8 @@ Migrations com Alembic. A primeira migration cria a extensão:
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 ```
 
-Migrations existentes: `0001_inicial` (tudo do §2.1, exceto o abaixo), `0002_token_versao` (contrato 1.2) e
-`0003_fotos_no_banco` (contrato 1.4, ADR-0010):
+Migrations existentes: `0001_inicial` (tudo do §2.1, exceto o abaixo), `0002_token_versao` (contrato 1.2),
+`0003_fotos_no_banco` (contrato 1.4, ADR-0010) e `0004_aprovacao_reservas` (contrato 1.5, ADR-0011):
 
 ```sql
 -- 0002_token_versao
@@ -142,7 +152,29 @@ ALTER TABLE fotos_sala ADD COLUMN conteudo  bytea;
 ALTER TABLE fotos_sala ADD COLUMN tipo_mime varchar(30);
 ALTER TABLE fotos_sala ADD COLUMN tamanho   integer;
 ALTER TABLE fotos_sala ALTER COLUMN conteudo SET STORAGE EXTERNAL;  -- JPEG não comprime
+
+-- 0004_aprovacao_reservas (ADR-0011). Tudo numa transação.
+ALTER TABLE reservas DROP CONSTRAINT ex_reservas_sem_sobreposicao;
+ALTER TABLE reservas DROP CONSTRAINT reservas_status_check;
+ALTER TABLE reservas DROP CONSTRAINT ck_reservas_cancelamento;
+ALTER TABLE reservas ADD COLUMN decidida_em     timestamptz;
+ALTER TABLE reservas ADD COLUMN decidida_por_id integer REFERENCES professores(id) ON DELETE RESTRICT;
+ALTER TABLE reservas ADD COLUMN motivo_recusa   varchar(200);
+UPDATE reservas SET status = 'aprovada' WHERE status = 'ativa';   -- reservas existentes viram aprovadas
+ALTER TABLE reservas ALTER COLUMN status SET DEFAULT 'pendente';
+ALTER TABLE reservas ADD CONSTRAINT reservas_status_check
+    CHECK (status IN ('pendente','aprovada','recusada','expirada','cancelada'));
+ALTER TABLE reservas ADD CONSTRAINT ck_reservas_cancelamento CHECK (...);   -- texto no §2.1
+ALTER TABLE reservas ADD CONSTRAINT ck_reservas_decisao CHECK (...);        -- texto no §2.1
+ALTER TABLE reservas ADD CONSTRAINT ex_reservas_sem_sobreposicao
+    EXCLUDE USING gist (sala_id WITH =, periodo WITH &&) WHERE (status IN ('pendente','aprovada'));
+CREATE INDEX ix_reservas_pendentes ON reservas (data, inicio) WHERE status = 'pendente';
 ```
+`downgrade` da 0004 (perde informação, aceito): `pendente` e `aprovada` → `ativa`; `recusada` e `expirada` →
+`cancelada` com `cancelada_em = coalesce(decidida_em, now())`, `cancelada_por_id = coalesce(decidida_por_id,
+criado_por_id)` e `motivo_cancelamento = coalesce(motivo_recusa, motivo_cancelamento)`; depois recria as
+restrições antigas e remove as colunas e o índice. As reservas aprovadas migradas ficam com `decidida_em` e
+`decidida_por_id` nulos (não houve decisão de ninguém).
 
 Depois das migrations, o `CMD` do backend roda o seed (ADR-0006) e `python -m app.importar_fotos`, que leva para o
 banco as fotos antigas ainda em disco (`UPLOAD_DIR`) e é idempotente (ADR-0010).
@@ -272,7 +304,8 @@ CREATE TABLE reservas (
     horario_inicio_id     integer  NOT NULL REFERENCES horarios_aula(id) ON DELETE RESTRICT,
     horario_fim_id        integer  NOT NULL REFERENCES horarios_aula(id) ON DELETE RESTRICT,
     quantidade_aulas      smallint NOT NULL CHECK (quantidade_aulas > 0),
-    status                varchar(12) NOT NULL DEFAULT 'ativa' CHECK (status IN ('ativa','cancelada')),
+    status                varchar(12) NOT NULL DEFAULT 'pendente'
+                          CHECK (status IN ('pendente','aprovada','recusada','expirada','cancelada')),
     observacao            varchar(200),
     grupo_recorrencia_id  integer  REFERENCES grupos_recorrencia(id) ON DELETE RESTRICT,
     criado_por_id         integer  NOT NULL REFERENCES professores(id) ON DELETE RESTRICT,
@@ -280,30 +313,44 @@ CREATE TABLE reservas (
     cancelada_em          timestamptz,
     cancelada_por_id      integer  REFERENCES professores(id) ON DELETE RESTRICT,
     motivo_cancelamento   varchar(200),
+    decidida_em           timestamptz,                    -- aprovação/recusa (0004); na criação pelo admin = criado_em
+    decidida_por_id       integer  REFERENCES professores(id) ON DELETE RESTRICT,
+    motivo_recusa         varchar(200),                   -- opcional; só em recusada
 
     CONSTRAINT ck_reservas_fim_maior CHECK (fim > inicio),
     CONSTRAINT ck_reservas_cancelamento CHECK (
-        (status = 'ativa'     AND cancelada_em IS NULL AND cancelada_por_id IS NULL)
-     OR (status = 'cancelada' AND cancelada_em IS NOT NULL AND cancelada_por_id IS NOT NULL)
+        (status <> 'cancelada' AND cancelada_em IS NULL AND cancelada_por_id IS NULL)
+     OR (status =  'cancelada' AND cancelada_em IS NOT NULL AND cancelada_por_id IS NOT NULL)
     ),
-    -- Garantia anti-conflito (ADR-0003): nunca duas reservas ATIVAS sobrepostas na mesma sala.
+    CONSTRAINT ck_reservas_decisao CHECK (
+        (status IN ('pendente','expirada') AND decidida_em IS NULL AND decidida_por_id IS NULL AND motivo_recusa IS NULL)
+     OR (status = 'recusada' AND decidida_em IS NOT NULL AND decidida_por_id IS NOT NULL)
+     OR (status IN ('aprovada','cancelada') AND motivo_recusa IS NULL
+         AND (decidida_em IS NULL) = (decidida_por_id IS NULL))   -- nulos: aprovada migrada, ou cancelada quando pendente
+    ),
+    -- Garantia anti-conflito (ADR-0003, ADR-0011): nunca duas reservas que OCUPAM O HORÁRIO
+    -- (pendente ou aprovada) sobrepostas na mesma sala. Não pode usar now(): ver §2.4.
     CONSTRAINT ex_reservas_sem_sobreposicao
-        EXCLUDE USING gist (sala_id WITH =, periodo WITH &&) WHERE (status = 'ativa')
+        EXCLUDE USING gist (sala_id WITH =, periodo WITH &&) WHERE (status IN ('pendente','aprovada'))
 );
 CREATE INDEX ix_reservas_data            ON reservas (data);
 CREATE INDEX ix_reservas_professor_data  ON reservas (professor_id, data);
 CREATE INDEX ix_reservas_grupo           ON reservas (grupo_recorrencia_id);
+CREATE INDEX ix_reservas_pendentes       ON reservas (data, inicio) WHERE status = 'pendente';   -- fila (0004)
 ```
 
 Notas para Forge:
 - `periodo` é coluna gerada: no SQLAlchemy use `Computed("tsrange(data + inicio, data + fim, '[)')", persisted=True)` e **nunca** escreva nela. A restrição usa `sqlalchemy.dialects.postgresql.ExcludeConstraint`.
 - Violação da exclusão chega como `IntegrityError` com SQLSTATE `23P01` e nome `ex_reservas_sem_sobreposicao`: o service converte em `409 CONFLITO_RESERVA` (buscando as reservas conflitantes para preencher `conflitos`).
+- Trava por sala (ADR-0003, adendos 1 e 2): criar reserva e **aprovar** pegam `pg_advisory_xact_lock(0x5A1A, sala_id)`
+  antes de conferir conflitos/trancar linhas. Ordem fixa: trava da sala → linhas por `id` (`FOR UPDATE ... ORDER BY id`).
+- Status: nenhuma leitura compara `status = 'pendente'` cru; sempre pelo status efetivo (§2.4), definido num lugar só.
 - Violação de `ex_semestres_sem_sobreposicao` → `409 SEMESTRE_SOBREPOSTO`. Violação de UNIQUE → o `409` de duplicidade da rota.
 - `professores.rm` é comparado exatamente como gravado (sem normalizar maiúsculas).
 
 ### 2.2 Relacionamentos
 ```
-professores 1─N reservas (professor_id, criado_por_id, cancelada_por_id)
+professores 1─N reservas (professor_id, criado_por_id, cancelada_por_id, decidida_por_id)
 salas       1─N reservas, 1─N fotos_sala, N─N equipamentos (sala_equipamentos), N─N softwares (sala_softwares)
 horarios_aula 1─N reservas (horario_inicio_id, horario_fim_id)
 semestres   1─N grupos_recorrencia 1─N reservas
@@ -316,9 +363,30 @@ semestres   1─N grupos_recorrencia 1─N reservas
 | `tipo` de sala | `sala` → "Sala de aula", `lab_informatica` → "Laboratório de informática", `lab_ciencias` → "Laboratório de ciências", `lab_outro` → "Outro laboratório", `auditorio` → "Auditório", `outro` → "Outro" |
 | `papel` | `professor`, `admin` |
 | `turno` | `manha` → "Manhã", `tarde` → "Tarde", `noite` → "Noite" (ordem de exibição: manha, tarde, noite) |
-| `status` de reserva | `ativa`, `cancelada` |
+| `status` de reserva | `pendente` → "Aguardando aprovação", `aprovada` → "Aprovada", `recusada` → "Recusada", `expirada` → "Expirada" (sem resposta até o início), `cancelada` → "Cancelada". Até a 1.4: `ativa`, `cancelada` (§2.4) |
 
-Os rótulos de `tipo` são servidos por `GET /salas/tipos`; Pixel não deve fixá-los no código.
+Os rótulos de `tipo` são servidos por `GET /salas/tipos`; Pixel não deve fixá-los no código. Os rótulos de `status`
+de reserva são fixos e o Pixel pode tê-los no código (são texto de interface, não dado editável).
+
+### 2.4 Status da reserva e status efetivo (ADR-0011)
+```
+pendente ──aprovar──▶ aprovada ──cancelar──▶ cancelada
+pendente ──recusar──▶ recusada
+pendente ──início da aula sem resposta──▶ expirada
+pendente ──cancelar──▶ cancelada
+```
+- **Ocupam o horário** (bloqueiam outras reservas, aparecem na agenda por padrão): `pendente` e `aprovada`.
+  `recusada`, `expirada` e `cancelada` são finais e não ocupam.
+- Status inicial: `pendente` quando quem cria é professor; `aprovada` quando quem cria é admin (também com
+  `professor_id` de outro), com `decidida_em = criado_em` e `decidida_por_id = criado_por_id`.
+- **Status efetivo**: `expirada` se `status = 'pendente'` e `agora >= data + inicio` (§1.7); senão, o gravado.
+  **Toda** resposta e **todo** filtro usam o status efetivo. O valor gravado no banco pode continuar `pendente`
+  depois do início (não há worker; o Render dorme): o backend só grava `expirada` quando a linha atrapalha uma escrita
+  (criação de reserva sobreposta, decisão ou cancelamento daquela linha). Rotas `GET` nunca escrevem.
+- **Expiração** acontece por ocorrência: numa série, cada data expira no seu início; as outras continuam pendentes.
+- `ativa` (até a 1.4) virou `aprovada` na migration 0004. Nos **filtros** `status=` o valor `ativa` continua aceito
+  como sinônimo obsoleto de "ocupa o horário" (`pendente` + `aprovada`), para o frontend antigo durante a publicação;
+  nas respostas `ativa` nunca aparece.
 
 ---
 
@@ -435,19 +503,39 @@ Todos os campos de `SalaResumo` mais:
   "horario_inicio_id": 1,
   "horario_fim_id": 2,
   "quantidade_aulas": 2,
-  "status": "ativa",
+  "status": "pendente",
   "observacao": "Programação I - ADS 1º sem.",
   "grupo_recorrencia_id": null,
   "criado_em": "2026-09-01T10:15:00-03:00",
+  "criado_por": { "id": 7, "nome": "Maria Souza" },
+  "decidida_em": null,
+  "decidida_por": null,
+  "motivo_recusa": null,
   "cancelada_em": null,
   "cancelada_por": null,
   "motivo_cancelamento": null,
-  "pode_cancelar": true
+  "pode_cancelar": true,
+  "pode_decidir": false
 }
 ```
+- `status`: **status efetivo** (§2.4): `pendente` | `aprovada` | `recusada` | `expirada` | `cancelada`. Nunca `ativa`.
+- `criado_por` (novo na 1.5): `PessoaResumo` de quem criou (o admin, quando reservou em nome do professor).
+- `decidida_em` / `decidida_por` (novos na 1.5): quando e quem aprovou ou recusou; `PessoaResumo` ou `null`. Na
+  reserva criada pelo admin, `decidida_em = criado_em` e `decidida_por` = o admin. `null` em `pendente`, `expirada`,
+  em reservas aprovadas antes da 1.5 (migradas) e em `cancelada` que foi cancelada ainda pendente.
+- `motivo_recusa` (novo na 1.5): texto do admin, ou `null`. Só em `recusada`. **Visível só para o dono da reserva e
+  para admin**; para visitante e outros professores vem sempre `null` (o resto da reserva continua público).
 - `cancelada_por`: `PessoaResumo` ou `null`.
-- `pode_cancelar`: calculado para o usuário do token. `false` para visitante; para professor, `true` só se for o dono, `status = ativa` e `agora < data + inicio`; para admin, `true` sempre que `status = ativa`.
-- Para FullCalendar: `start = data + "T" + inicio`, `end = data + "T" + fim`.
+- `pode_cancelar` (significado novo na 1.5), calculado para o usuário do token:
+  - visitante: sempre `false`;
+  - professor: `true` só se for o dono, o status efetivo for `pendente` ou `aprovada` e `agora < data + inicio`
+    (para `pendente` a última condição é automática: depois do início ela já é `expirada`);
+  - admin: `true` sempre que o status efetivo for `pendente` ou `aprovada` (a `aprovada`, a qualquer hora, inclusive
+    depois do início; a `pendente`, até expirar). Para a pendente de outro professor a ação esperada do admin é
+    **recusar** (fica registrado como recusa e o professor vê o motivo); cancelar continua permitido.
+- `pode_decidir` (novo na 1.5): `true` só para admin e status efetivo `pendente` (pode aprovar/recusar, §4.11).
+- Para FullCalendar: `start = data + "T" + inicio`, `end = data + "T" + fim`. A pendente aparece com aparência
+  diferente da aprovada (ticket 87); a agenda pública nunca mostra RM (só `PessoaResumo`).
 
 ### 3.12 `Conflito`
 ```json
@@ -457,9 +545,12 @@ Todos os campos de `SalaResumo` mais:
   "fim": "08:20",
   "reserva_id": 88,
   "sala_id": 3,
-  "professor": { "id": 9, "nome": "João Lima" }
+  "professor": { "id": 9, "nome": "João Lima" },
+  "status": "pendente"
 }
 ```
+`status` (novo na 1.5): status efetivo de quem ocupa, sempre `pendente` ou `aprovada`. Com `pendente` o Pixel mostra
+"aguardando aprovação de outra solicitação" (o horário está segurado por quem pediu primeiro).
 
 ### 3.13 `GrupoRecorrencia`
 ```json
@@ -473,9 +564,42 @@ Todos os campos de `SalaResumo` mais:
   "fim": "09:10",
   "criado_em": "2026-09-01T10:20:00-03:00",
   "total_ocorrencias": 15,
-  "ocorrencias_ativas": 14
+  "ocorrencias_ativas": 14,
+  "ocorrencias_pendentes": 10,
+  "ocorrencias_aprovadas": 4
 }
 ```
+Contagens pelo status efetivo (§2.4). `ocorrencias_ativas` (mantido por compatibilidade) = pendentes + aprovadas,
+ou seja, as que ocupam o horário. `ocorrencias_pendentes` e `ocorrencias_aprovadas` são novos na 1.5.
+
+### 3.14 `Solicitacao` (item da fila do admin, §4.11; novo na 1.5)
+Um item por **reserva avulsa pendente** e um por **série** (grupo de recorrência) com pelo menos uma ocorrência
+pendente. Só entram ocorrências com status efetivo `pendente` (as já expiradas saem sozinhas da fila).
+```json
+{
+  "tipo": "recorrente",
+  "reserva_id": null,
+  "grupo_recorrencia_id": 14,
+  "sala": { "id": 3, "nome": "Laboratório 03", "tipo": "lab_informatica" },
+  "professor": { "id": 7, "nome": "Maria Souza" },
+  "criado_por": { "id": 7, "nome": "Maria Souza" },
+  "criado_em": "2026-09-01T10:20:00-03:00",
+  "dia_semana": 2,
+  "inicio": "07:30",
+  "fim": "09:10",
+  "observacao": "Programação I - ADS 1º sem.",
+  "primeira_data": "2026-09-15",
+  "ultima_data": "2026-12-15",
+  "pendentes": 14,
+  "expira_em": "2026-09-15T07:30:00-03:00",
+  "reservas": [ /* Reserva[] só as pendentes, por data */ ]
+}
+```
+- `tipo`: `avulsa` (então `reserva_id` preenchido, `grupo_recorrencia_id` nulo e `reservas` com 1 item) ou
+  `recorrente` (o contrário).
+- `primeira_data` / `ultima_data` / `pendentes`: das ocorrências **pendentes** do item.
+- `expira_em`: início (`data + inicio`, ISO com fuso) da ocorrência pendente mais próxima: é a urgência do item.
+- `observacao`: a da reserva (numa série, a das ocorrências, que é a mesma).
 
 ---
 
@@ -490,7 +614,7 @@ Erros comuns a toda rota protegida (`401 NAO_AUTENTICADO`, `403 SEM_PERMISSAO`) 
 | Método | Rota | Acesso | Resposta |
 |---|---|---|---|
 | GET | `/saude` | público | `200 {"status": "ok"}` (faz `SELECT 1` no banco; se falhar, `503 {"status": "erro"}`) |
-| GET | `/uploads/{arquivo}` | público | `200` com os bytes da foto lidos do banco (`fotos_sala.arquivo = {arquivo}`), com os cabeçalhos do §1.9. Com `If-None-Match` igual ao `ETag` → `304` sem corpo. Nome inexistente, ou foto sem conteúdo → `404 NAO_ENCONTRADO` (envelope). Vale também para foto de sala inativa (o nome é um UUID). |
+| GET | `/uploads/{arquivo}` | público | `200` com os bytes da foto lidos do banco (`fotos_sala.arquivo = {arquivo}`), com os cabeçalhos do §1.9. Com `If-None-Match` igual ao `ETag` → `304` sem corpo. Nome inexistente, foto sem conteúdo, tentativa de caminho (`../`, `%2e%2e`) ou nome com o caractere NUL (`%00`; contrato 1.5, ticket 71) → `404 NAO_ENCONTRADO` (envelope, sem os cabeçalhos de foto). Vale também para foto de sala inativa (o nome é um UUID). |
 
 Até a 1.3 esta rota era o `StaticFiles` sobre a pasta `UPLOAD_DIR`; a 1.4 mantém o caminho e troca a origem dos bytes (ADR-0010).
 O `/saude` é o health check do Render (ADR-0009): `503` faz o deploy novo falhar e a versão anterior continua no ar.
@@ -572,7 +696,7 @@ Query (todas opcionais, combinadas com **E**; listas = parâmetro repetido):
 | `equipamento_id` | int, repetível | sala possui **todos** os equipamentos listados |
 | `software_id` | int, repetível | sala possui **todos** os softwares listados |
 | `busca` | string | `ILIKE '%busca%'` em nome, descrição ou localização |
-| `data` | date | junto com `horario_ids`: só salas **livres** nesse bloco |
+| `data` | date | junto com `horario_ids`: só salas **livres** nesse bloco (sem reserva `pendente` ou `aprovada`, pelo status efetivo, sobrepondo; 1.5) |
 | `horario_ids` | int, repetível | aulas do bloco (mesmas regras da reserva avulsa: §4.10 RN03) |
 | `incluir_inativas` | bool | só tem efeito para admin; para os demais é ignorado (inativas nunca aparecem) |
 
@@ -604,7 +728,15 @@ Grade do dia para a sala: todas as aulas **ativas válidas no dia da semana de `
   ]
 }
 ```
-Cada item tem **sempre** os quatro campos: `horario`, `livre` (nenhuma reserva ativa sobrepõe a aula), `passou` (`agora >= data + horario.inicio`, relógio do servidor, §1.7; vale também para aulas ocupadas) e `reserva` (a reserva ativa que ocupa, ou `null`). Domingo sem aulas → `aulas: []`. Sala inativa → `404` (exceto admin).
+Cada item tem **sempre** os quatro campos: `horario`, `livre` (nenhuma reserva que ocupa o horário, `pendente` ou `aprovada` pelo status efetivo, sobrepõe a aula), `passou` (`agora >= data + horario.inicio`, relógio do servidor, §1.7; vale também para aulas ocupadas) e `reserva` (a reserva que ocupa, ou `null`). Domingo sem aulas → `aulas: []`. Sala inativa → `404` (exceto admin).
+
+`reserva` (1.5) ganha `status` (`pendente` ou `aprovada`):
+```json
+"reserva": { "id": 101, "professor": { "id": 7, "nome": "Maria Souza" }, "inicio": "07:30", "fim": "09:10", "status": "pendente" }
+```
+Aula ocupada por `pendente`: `livre: false`; o Pixel mostra "Aguardando aprovação" (e o nome, nunca o RM). Uma
+pendente cujo início já passou é `expirada` e **não** aparece (a aula volta a `livre: true`, normalmente com
+`passou: true`).
 
 #### `POST /salas` (admin)
 ```json
@@ -751,7 +883,9 @@ Mudar `papel` ou passar `ativo` de `true` para `false` encerra todas as sessões
 própria senha mantendo a sessão, use `PUT /auth/me/senha`.
 
 #### `DELETE /professores/{id}`
-`204`. Erros: `409 PROFESSOR_COM_RESERVAS` (a conta aparece em alguma reserva ou grupo de recorrência, como professor, `criado_por` ou `cancelada_por`, de qualquer status: desative), `422 OPERACAO_EM_SI_MESMO`.
+`204`. Erros: `409 PROFESSOR_COM_RESERVAS` (a conta aparece em alguma reserva ou grupo de recorrência, como professor, `criado_por`, `cancelada_por` ou `decidida_por`, de qualquer status: desative), `422 OPERACAO_EM_SI_MESMO`.
+Desativar uma conta **não** mexe nas solicitações pendentes dela: continuam segurando o horário até o admin recusar
+(aprovar dá `422 PROFESSOR_INATIVO`, §4.11) ou até expirarem.
 
 ### 4.8 Horários de aula
 
@@ -795,14 +929,22 @@ porque guarda `inicio`/`fim` (ADR-0002).
 - Sala inexistente → `404`; inativa → `422 SALA_INATIVA`.
 - `data + inicio <= agora` → `422 DATA_PASSADA`.
 - `professor_id` no corpo: só admin (reserva em nome do professor; deve existir → `404`, e estar ativo → `422 PROFESSOR_INATIVO`). Professor que envia `professor_id` → `403 SEM_PERMISSAO`. Ausente → dono é o usuário do token. `criado_por_id` é sempre o usuário do token.
-- Conflito com reserva ativa (service ou constraint) → `409 CONFLITO_RESERVA` com `conflitos`.
+- Conflito com reserva que **ocupa o horário** (`pendente` ou `aprovada`, pelo status efetivo; service ou constraint)
+  → `409 CONFLITO_RESERVA` com `conflitos` (cada um com `status`). Vale também para o admin: ele não passa por cima de
+  uma solicitação pendente; recusa primeiro (§4.11).
+- Pendentes vencidas que sobrepõem o pedido não são conflito: o backend as grava como `expirada` na mesma transação,
+  dentro da trava da sala, antes do `INSERT` (§2.4, ADR-0011).
+- **Status inicial (1.5)**: professor → `pendente` (solicitação; precisa da aprovação do admin, §4.11);
+  admin → `aprovada`, também com `professor_id` de outro (`decidida_por` = o admin, `decidida_em = criado_em`).
 - `observacao` opcional, ≤ 200.
 
 #### `POST /reservas` (professor): reserva avulsa
 ```json
 { "sala_id": 3, "data": "2026-09-15", "horario_ids": [1, 2], "observacao": "Programação I - ADS 1º sem." }
 ```
-`201` → `Reserva`.
+`201` → `Reserva` com `status: "pendente"` (professor) ou `status: "aprovada"` (admin). O código continua `201`
+nos dois casos: a linha foi criada e já segura o horário. O Pixel decide o texto pelo `status` da resposta
+("Solicitação enviada, aguardando aprovação." × "Reserva confirmada."), não pelo papel.
 Exemplo de conflito `409`:
 ```json
 {
@@ -810,7 +952,7 @@ Exemplo de conflito `409`:
   "codigo": "CONFLITO_RESERVA",
   "conflitos": [
     { "data": "2026-09-15", "inicio": "08:20", "fim": "09:10", "reserva_id": 77, "sala_id": 3,
-      "professor": { "id": 9, "nome": "João Lima" } }
+      "professor": { "id": 9, "nome": "João Lima" }, "status": "pendente" }
   ]
 }
 ```
@@ -861,6 +1003,10 @@ Validade das aulas no dia da semana é a mesma em todas as datas da série (mesm
 - `datas`: não vazia, sem repetição; cada uma deve pertencer à série da prévia (senão `422 DATA_FORA_DA_SERIE`). Normalmente Pixel envia as `livres` da prévia, permitindo ao professor desmarcar outras. `datas` não precisa conter `data_inicio`.
 - O **dono do grupo** é `grupos_recorrencia.professor_id` (o professor da reserva), não `criado_por_id`: é ele quem vê e cancela o grupo, mesmo quando foi o admin que criou.
 - Tudo numa transação: cria 1 `grupos_recorrencia` + 1 `reservas` por data. Se **qualquer** data conflitar → nada é gravado, `409 CONFLITO_RESERVA` com **todos** os conflitos encontrados (o cliente refaz a prévia).
+- **Status inicial (1.5)**: todas as ocorrências nascem `pendente` (professor) ou `aprovada` (admin). A série
+  pendente aparece **um item só** na fila do admin (§3.14), que pode aprovar tudo, recusar tudo ou recusar datas
+  específicas (§4.11).
+- Prévia e confirmação contam como conflito as datas ocupadas por `pendente` ou `aprovada` (status efetivo).
 
 `201`:
 ```json
@@ -880,13 +1026,21 @@ Exatamente **um** dos modos de período é obrigatório:
 Nenhum modo, mais de um, só `de` ou só `ate`, `ate < de`, intervalo acima de 62 dias ou `mes` fora do formato `AAAA-MM` → `422 INTERVALO_INVALIDO`.
 `data`, `de` ou `ate` que não são datas válidas → `422 VALIDACAO` (erro de tipo do parâmetro, com `erros`).
 A maior visão do FullCalendar (mês, 6 semanas) tem 42 dias, dentro do limite.
-Filtros opcionais: `sala_id` (repetível), `professor_id`, `status` = `ativa` (padrão) | `cancelada` | `todas`.
+Filtros opcionais: `sala_id` (repetível), `professor_id`, `status` (repetível, status efetivo, §2.4):
+`pendente` | `aprovada` | `recusada` | `expirada` | `cancelada` | `todas` | `ativa` (obsoleto = `pendente` + `aprovada`).
+**Padrão (sem `status`): `pendente` + `aprovada`**, ou seja, o que ocupa o horário (até a 1.4: `ativa`).
+`todas` junto com outros valores vale como `todas`. Valor desconhecido → `422 VALIDACAO`.
+Ex.: `?mes=2026-09&status=pendente&status=aprovada`. A agenda pública mostra a pendente com o nome do professor
+(nunca o RM) e o Pixel a desenha diferente (ticket 87). `motivo_recusa` só vem preenchido para o dono e para admin.
 Ordenação: `data`, `inicio`, nome da sala.
 `200` → `Reserva[]`. (Nota Pixel: FullCalendar entrega `end` exclusivo; envie `ate = end - 1 dia`.)
 
 #### `GET /reservas/minhas` (professor)
 Reservas em que `professor_id` = usuário do token.
-Query: `periodo` = `futuras` (padrão: ainda não terminaram, `data + fim > agora`) | `passadas` | `todas`; `status` = `ativa` (padrão) | `cancelada` | `todas`.
+Query: `periodo` = `futuras` (padrão: ainda não terminaram, `data + fim > agora`) | `passadas` | `todas`;
+`status` repetível, mesmos valores do `GET /reservas`. **Padrão (1.5): `pendente` + `aprovada` + `recusada` +
+`expirada`** (tudo menos `cancelada`), para o professor ver as decisões do admin sem filtrar. Até a 1.4 o padrão era
+`ativa`; `status=ativa` continua aceito (= `pendente` + `aprovada`).
 Ordenação: `futuras` ascendente; `passadas` e `todas` descendente (data, inicio).
 `200` → `Reserva[]`.
 
@@ -905,16 +1059,111 @@ Corpo opcional:
 ```json
 { "motivo": "Aula remanejada" }
 ```
-`200` → `Reserva` atualizada (`status = cancelada`, `cancelada_em`, `cancelada_por`, `motivo_cancelamento`).
-Erros: `403 SEM_PERMISSAO` (professor, reserva de outro), `409 RESERVA_JA_CANCELADA`, `422 RESERVA_JA_INICIADA` (professor e `agora >= data + inicio`; admin nunca recebe esse erro).
+Vale para reserva `aprovada` **e para solicitação `pendente`** (1.5: o professor desiste do pedido; o horário é
+liberado na hora). `200` → `Reserva` atualizada (`status = cancelada`, `cancelada_em`, `cancelada_por`,
+`motivo_cancelamento`; `decidida_*` mantidos se havia aprovação).
+Ordem das checagens: `404` → `403 SEM_PERMISSAO` (professor, reserva de outro) → status efetivo:
+| Status efetivo | Resultado |
+|---|---|
+| `pendente` | cancela (dono ou admin) |
+| `aprovada` | cancela; professor só se `agora < data + inicio`, senão `422 RESERVA_JA_INICIADA` (admin nunca recebe esse erro) |
+| `expirada` | `409 SOLICITACAO_EXPIRADA` (se estava gravada `pendente`, o backend grava `expirada` antes de responder) |
+| `recusada` | `409 SOLICITACAO_RECUSADA` |
+| `cancelada` | `409 RESERVA_JA_CANCELADA` |
 
 #### `POST /reservas/grupos/{grupo_id}/cancelar` (professor: dono; admin: qualquer)
-Corpo opcional `{ "motivo": "..." }`. Cancela todas as ocorrências do grupo com `status = ativa` e `data + inicio > agora` (vale também para admin). A contagem que o cliente mostra antes de confirmar é estimativa (§1.7); vale a `canceladas` da resposta.
+Corpo opcional `{ "motivo": "..." }`. Cancela todas as ocorrências do grupo com status efetivo `pendente` ou
+`aprovada` e `data + inicio > agora` (vale também para admin). Assim o professor desiste de uma série ainda pendente,
+ou de parte aprovada e parte pendente, com um clique. A contagem que o cliente mostra antes de confirmar é estimativa (§1.7); vale a `canceladas` da resposta.
 `200`:
 ```json
 { "grupo_recorrencia_id": 14, "canceladas": 9, "reservas_ids": [120, 121, 122, 123, 124, 125, 126, 127, 128] }
 ```
 Sem nada a cancelar → `200` com `canceladas: 0`. Erros: `403 SEM_PERMISSAO`.
+
+### 4.11 Aprovação de reservas (admin; novo na 1.5, ADR-0011)
+
+Todas as rotas desta seção: **admin**. Professor → `403 SEM_PERMISSAO`; sem token → `401`.
+Declarar `/reservas/solicitacoes...` **antes** de `/reservas/{reserva_id}` no router (como `/reservas/minhas`).
+
+#### `GET /reservas/solicitacoes`: fila de aprovação
+Query (todas opcionais, combinadas com **E**):
+| Parâmetro | Tipo | Efeito |
+|---|---|---|
+| `sala_id` | int, repetível | item da sala em qualquer uma delas |
+| `professor_id` | int | item cujo dono (`professor`) é ele |
+| `tipo` | `avulsa` \| `recorrente` | só esse tipo |
+| `de`, `ate` | date | item com alguma ocorrência pendente com `data` em `[de, ate]` (cada um pode vir sozinho; `ate < de` → `422 INTERVALO_INVALIDO`) |
+| `ordem` | `urgencia` (padrão) \| `chegada` | `urgencia`: `expira_em` ascendente, depois `criado_em`, depois id; `chegada`: `criado_em` ascendente (quem pediu primeiro), depois `expira_em` |
+
+`200` → `Solicitacao[]` (§3.14). Sem paginação (a fila é pequena). Só ocorrências com status efetivo `pendente`;
+nada é gravado na leitura.
+
+#### `GET /reservas/solicitacoes/contagem`: contador do menu
+`200`:
+```json
+{ "solicitacoes": 4, "reservas": 17, "proxima_expiracao": "2026-09-15T07:30:00-03:00" }
+```
+`solicitacoes` = itens da fila sem filtros (é o número do menu); `reservas` = ocorrências pendentes somadas;
+`proxima_expiracao` = menor `expira_em`, ou `null` com a fila vazia. Consulta leve (índice parcial
+`ix_reservas_pendentes`). **Pixel não faz consulta periódica** (ADR-0009, ADR-0011): atualiza ao navegar, quando a
+aba volta a ter foco e depois de cada decisão.
+
+#### `POST /reservas/{id}/aprovar`
+Sem corpo. Aprova uma reserva avulsa **ou uma ocorrência** de série. Pega a trava da sala e tranca a linha.
+`200` → `Reserva` (`status = aprovada`, `decidida_em`, `decidida_por`).
+Ordem das checagens: `404` → status efetivo:
+| Status efetivo | Resultado |
+|---|---|
+| `pendente` | sala ativa (senão `422 SALA_INATIVA`) e conta do professor ativa (senão `422 PROFESSOR_INATIVO`) → aprova. Nunca dá conflito: a pendente já segurava o horário. |
+| `expirada` | `409 SOLICITACAO_EXPIRADA` "O horário desta solicitação já começou; ela expirou e o horário foi liberado." (se estava gravada `pendente`, o backend grava `expirada` e faz `commit` antes de responder) |
+| `aprovada` | `409 SOLICITACAO_JA_APROVADA` |
+| `recusada` | `409 SOLICITACAO_RECUSADA` |
+| `cancelada` | `409 RESERVA_JA_CANCELADA` (o professor desistiu) |
+
+#### `POST /reservas/{id}/recusar`
+Corpo opcional:
+```json
+{ "motivo": "Laboratório reservado para manutenção do semestre." }
+```
+`motivo` opcional, ≤ 200 (ausente, `null` ou vazio → sem motivo). O professor vê o motivo em "Minhas reservas".
+`200` → `Reserva` (`status = recusada`, `decidida_em`, `decidida_por`, `motivo_recusa`). O horário é liberado na hora.
+Mesma tabela de status do aprovar, sem a checagem de sala/conta ativa (recusar sempre pode, enquanto pendente).
+`aprovada` → `409 SOLICITACAO_JA_APROVADA` (para desfazer uma aprovação, use `POST /reservas/{id}/cancelar`).
+
+#### `POST /reservas/grupos/{grupo_id}/aprovar`: série inteira, ou tudo menos algumas datas
+Corpo opcional:
+```json
+{ "recusar_ids": [123, 125], "motivo": "Feriado / semana de provas" }
+```
+- Sem corpo, ou `recusar_ids` vazio: aprova **todas** as ocorrências com status efetivo `pendente`.
+- Com `recusar_ids`: recusa essas (com `motivo`, opcional, ≤ 200) e aprova as demais pendentes. É o "recusar datas
+  específicas, aprovando o resto". Ids sem repetição (senão `422 VALIDACAO`); todos devem ser ocorrências **deste**
+  grupo (senão `422 RESERVA_FORA_DO_GRUPO`, nada é gravado). Ids que não estão `pendente` no momento são ignorados
+  (aparecem em `reservas` com o status atual).
+- Uma transação, com a trava da sala; linhas trancadas por `id`. Pendentes já vencidas são gravadas `expirada` e
+  não entram em nenhuma lista.
+- Sala inativa → `422 SALA_INATIVA`; conta do professor inativa → `422 PROFESSOR_INATIVO` (nada é gravado; o admin
+  pode recusar a série).
+- Sem nenhuma pendente no grupo → `200` com listas vazias (a fila do Pixel se atualiza; não é erro).
+
+`200` (`DecisaoGrupo`):
+```json
+{
+  "grupo": { /* GrupoRecorrencia, contagens já atualizadas */ },
+  "reservas": [ /* Reserva[] todas do grupo, por data, com o status efetivo */ ],
+  "aprovadas_ids": [120, 121, 122, 124, 126],
+  "recusadas_ids": [123, 125]
+}
+```
+
+#### `POST /reservas/grupos/{grupo_id}/recusar`: série inteira
+Corpo opcional `{ "motivo": "..." }`. Recusa todas as ocorrências com status efetivo `pendente` (mesmo motivo em
+todas). Não precisa de sala/conta ativa. `200` → `DecisaoGrupo` com `aprovadas_ids: []`. Sem pendentes → `200` com
+listas vazias.
+
+Para recusar **uma** data e deixar as outras pendentes (decidir depois), use `POST /reservas/{id}/recusar` na
+ocorrência.
 
 ---
 
@@ -932,10 +1181,15 @@ Sem nada a cancelar → `200` com `canceladas: 0`. Erros: `403 SEM_PERMISSAO`.
 | `/professores*` | | | ✔ |
 | `GET /reservas`, `GET /reservas/{id}` | ✔ | ✔ | ✔ |
 | `GET /reservas/minhas` | | ✔ | ✔ |
-| `POST /reservas`, `POST /reservas/recorrentes*` | | ✔ (dono = token) | ✔ (pode `professor_id`) |
+| `POST /reservas`, `POST /reservas/recorrentes*` | | ✔ (dono = token; nasce `pendente`) | ✔ (pode `professor_id`; nasce `aprovada`) |
 | `GET /reservas/grupos/{id}` | | ✔ (dono) | ✔ |
-| `POST /reservas/{id}/cancelar` | | ✔ (dono, antes do início) | ✔ (sempre) |
-| `POST /reservas/grupos/{id}/cancelar` | | ✔ (dono, futuras) | ✔ (futuras) |
+| `POST /reservas/{id}/cancelar` | | ✔ (dono; pendente, ou aprovada antes do início) | ✔ (pendente; aprovada sempre) |
+| `POST /reservas/grupos/{id}/cancelar` | | ✔ (dono, futuras pendentes/aprovadas) | ✔ (futuras pendentes/aprovadas) |
+| `GET /reservas/solicitacoes`, `GET /reservas/solicitacoes/contagem` | | | ✔ |
+| `POST /reservas/{id}/aprovar`, `POST /reservas/{id}/recusar` | | | ✔ |
+| `POST /reservas/grupos/{id}/aprovar`, `POST /reservas/grupos/{id}/recusar` | | | ✔ |
+
+Campo `motivo_recusa` em qualquer `Reserva`: só o dono e admin o veem preenchido (§3.11).
 
 ---
 
@@ -946,11 +1200,14 @@ Sem nada a cancelar → `200` com `canceladas: 0`. Erros: `403 SEM_PERMISSAO`.
 | 400 | `REQUISICAO_INVALIDA` | Corpo que o framework não consegue ler (ex.: multipart malformado) |
 | 401 | `NAO_AUTENTICADO` | Token ausente/inválido/expirado/revogado ou conta inativa em rota protegida |
 | 401 | `CREDENCIAIS_INVALIDAS` | Login com RM/senha errados ou conta inativa |
-| 403 | `SEM_PERMISSAO` | Papel insuficiente; reserva/grupo de outro professor; professor enviando `professor_id` |
-| 404 | `NAO_ENCONTRADO` | Recurso inexistente (ou sala inativa para não-admin); rota inexistente |
+| 403 | `SEM_PERMISSAO` | Papel insuficiente (inclusive professor nas rotas de aprovação, §4.11); reserva/grupo de outro professor; professor enviando `professor_id` |
+| 404 | `NAO_ENCONTRADO` | Recurso inexistente (ou sala inativa para não-admin); rota inexistente; nome inválido em `/uploads` (inclusive com NUL) |
 | 405 | `METODO_NAO_PERMITIDO` | Rota existe, mas não com esse método |
-| 409 | `CONFLITO_RESERVA` | Sobreposição com reserva ativa (traz `conflitos`) |
-| 409 | `RESERVA_JA_CANCELADA` | Cancelar reserva já cancelada |
+| 409 | `CONFLITO_RESERVA` | Sobreposição com reserva que ocupa o horário, `pendente` ou `aprovada` (traz `conflitos`, cada um com `status`) |
+| 409 | `RESERVA_JA_CANCELADA` | Cancelar, aprovar ou recusar reserva já cancelada |
+| 409 | `SOLICITACAO_EXPIRADA` | Aprovar, recusar ou cancelar solicitação cujo início já passou sem resposta (1.5) |
+| 409 | `SOLICITACAO_JA_APROVADA` | Aprovar ou recusar reserva já aprovada (para desfazer: cancelar) (1.5) |
+| 409 | `SOLICITACAO_RECUSADA` | Aprovar, recusar ou cancelar solicitação já recusada (1.5) |
 | 409 | `NOME_DUPLICADO` | Nome único repetido (sala, equipamento, software nome+versão, semestre) |
 | 409 | `RM_DUPLICADO` | RM já cadastrado |
 | 409 | `SALA_COM_RESERVAS` | Excluir sala com reservas |
@@ -963,16 +1220,17 @@ Sem nada a cancelar → `200` com `canceladas: 0`. Erros: `403 SEM_PERMISSAO`.
 | 413 | `ARQUIVO_GRANDE` | Foto acima de `UPLOAD_MAX_MB` (com ou sem `Content-Length`) ou acima de 40 megapixels (só `POST /salas/{id}/fotos`) |
 | 413 | `CORPO_GRANDE` | Corpo da requisição acima de 1 MB (rotas que não são upload de foto; §1.1) |
 | 415 | `TIPO_ARQUIVO_INVALIDO` | Foto que não é JPEG/PNG/WebP, ou que tem a assinatura mas não pode ser lida como imagem |
-| 422 | `VALIDACAO` | Erro de schema/parâmetro (traz `erros`) |
+| 422 | `VALIDACAO` | Erro de schema/parâmetro (traz `erros`); também valor que o banco recusa (inteiro além do `integer`, caractere NUL), com `campo: "requisicao"` (§1.4) |
 | 422 | `DATA_PASSADA` | Início da reserva já passou |
 | 422 | `AULAS_NAO_SEGUIDAS` | Aulas de turnos diferentes, com buraco na ordem, ou inativas |
 | 422 | `AULA_INVALIDA_NO_DIA` | Aula não vale no dia da semana da data |
-| 422 | `SALA_INATIVA` | Reserva em sala inativa |
-| 422 | `PROFESSOR_INATIVO` | Admin reservando para conta inativa |
+| 422 | `SALA_INATIVA` | Reserva em sala inativa, ou aprovação de solicitação em sala desativada depois do pedido (1.5) |
+| 422 | `PROFESSOR_INATIVO` | Admin reservando para conta inativa, ou aprovando solicitação de conta inativa (1.5) |
 | 422 | `SEM_SEMESTRE` | Recorrência sem semestre contendo `data_inicio` |
 | 422 | `DATA_FORA_DA_SERIE` | Data enviada não pertence à série semanal |
-| 422 | `RESERVA_JA_INICIADA` | Professor cancelando reserva já iniciada |
-| 422 | `INTERVALO_INVALIDO` | Período de `GET /reservas` ausente, ambíguo ou > 62 dias |
+| 422 | `RESERVA_FORA_DO_GRUPO` | `recusar_ids` com reserva que não é ocorrência do grupo (1.5) |
+| 422 | `RESERVA_JA_INICIADA` | Professor cancelando reserva **aprovada** já iniciada |
+| 422 | `INTERVALO_INVALIDO` | Período de `GET /reservas` ausente, ambíguo ou > 62 dias; `ate < de` na fila (§4.11) |
 | 422 | `ORDEM_FOTOS_INVALIDA` | Lista de reordenação não bate com as fotos da sala |
 | 422 | `SENHA_ATUAL_INCORRETA` | Troca de senha com senha atual errada |
 | 422 | `OPERACAO_EM_SI_MESMO` | Admin desativando, rebaixando ou excluindo a si mesmo |
@@ -985,6 +1243,31 @@ Respostas `503` só existem em `GET /saude` (corpo `{"status": "erro"}`, fora do
 ---
 
 ## 7. Histórico de mudanças
+
+### 1.5 (2026-11-29): reservas com aprovação do admin (ADR-0011) e registros do ticket 71
+Mudanças que **exigem código** (Forge 80–84, Pixel 85–88, Sentinela 89):
+- Status de reserva: `pendente`, `aprovada`, `recusada`, `expirada`, `cancelada` (sai `ativa`); status efetivo com
+  expiração no início da aula, sem worker (§2.3, §2.4). Migration `0004_aprovacao_reservas`: `ativa` → `aprovada`,
+  colunas `decidida_em`, `decidida_por_id`, `motivo_recusa`, restrições novas, índice `ix_reservas_pendentes` (§2).
+- A restrição de exclusão passa a valer para `pendente` e `aprovada` (ADR-0003, adendo 2): a solicitação pendente
+  segura o horário. `CONFLITO_RESERVA` vale também contra pendentes; `Conflito.status` novo (§3.12).
+- `POST /reservas` e `POST /reservas/recorrentes`: continuam `201`; status inicial `pendente` (professor) ou
+  `aprovada` (admin) (§4.10).
+- `Reserva` ganha `criado_por`, `decidida_em`, `decidida_por`, `motivo_recusa` (só dono e admin), `pode_decidir`;
+  `pode_cancelar` muda de significado (§3.11). `GrupoRecorrencia` ganha `ocorrencias_pendentes` e
+  `ocorrencias_aprovadas` (§3.13).
+- Filtro `status` de `GET /reservas` e `GET /reservas/minhas`: repetível, valores novos, padrões novos; `ativa`
+  aceito como obsoleto (§4.10). Disponibilidade: `reserva.status`; filtro de salas livres considera pendentes (§4.3).
+- Cancelamento: o professor cancela a própria solicitação pendente; tabela de status (§4.10).
+- Rotas novas do admin: fila com filtros e ordenação, contador, aprovar/recusar avulsa ou ocorrência, aprovar/recusar
+  série com `recusar_ids` (§4.11). Códigos novos: `409 SOLICITACAO_EXPIRADA`, `409 SOLICITACAO_JA_APROVADA`,
+  `409 SOLICITACAO_RECUSADA`, `422 RESERVA_FORA_DO_GRUPO` (§6).
+
+Esclarecimentos (o backend já se comporta assim desde a rodada 5; ticket 71):
+- §1.4: valor que o Postgres recusa (inteiro além do `integer`, caractere NUL) → `422 VALIDACAO` com
+  `campo: "requisicao"` (era `500`). Ids fora do intervalo ficam `422` (não `404`).
+- §4.1: `GET /uploads/...` com NUL no nome → `404`.
+- ADR-0003, adendo 1: trava por sala (`pg_advisory_xact_lock`) na criação.
 
 ### 1.4 (2026-11-19): publicação (Vercel + Render + Neon) e fotos no banco (ADR-0009, ADR-0010, ticket 53)
 Mudanças que **exigem código**:
