@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import { listarSalas, obterDisponibilidade } from '../api/salas';
 import { listarProfessores } from '../api/professores';
 import { criarReserva, criarReservaRecorrente, previaRecorrencia } from '../api/reservas';
 import { useAuth } from '../auth/contexto';
 import { hojeIso, formatarDataLonga } from '../utils/datas';
 import { plural } from '../utils/formatacao';
+import { mensagemCriacao } from '../utils/mensagensReserva';
 import Alerta from './Alerta';
 import Carregando from './Carregando';
 import ErroApiAlerta from './ErroApiAlerta';
@@ -15,6 +17,27 @@ import { useAvisos } from './avisos';
 
 const MAX_OBSERVACAO = 200;
 
+function tituloErro(erro) {
+  if (erro?.codigo !== 'CONFLITO_RESERVA') return undefined;
+  const todasPendentes = erro.conflitos?.length > 0 && erro.conflitos.every((c) => c.status === 'pendente');
+  return todasPendentes ? 'Horário aguardando aprovação de outra solicitação' : 'Horário já reservado';
+}
+
+/** Aviso da solicitação pendente: o horário fica segurado; o professor acompanha em "Minhas reservas". */
+function AvisoSolicitacao({ titulo }) {
+  return (
+    <>
+      <p className="aviso-titulo">{titulo}</p>
+      <p>
+        O horário fica reservado para você até a coordenação responder. Acompanhe em{' '}
+        <Link to="/minhas-reservas?status=pendente">Minhas reservas</Link>.
+      </p>
+    </>
+  );
+}
+
+const DURACAO_AVISO_SOLICITACAO = 12000;
+
 function corpoBase({ salaId, horarioIds, professorId }) {
   const corpo = { sala_id: Number(salaId), horario_ids: horarioIds };
   if (professorId) corpo.professor_id = Number(professorId);
@@ -24,6 +47,7 @@ function corpoBase({ salaId, horarioIds, professorId }) {
 /**
  * Reserva avulsa (aulas seguidas) e, com "Repetir toda semana", reserva recorrente com prévia.
  * O RM nunca é pedido: o dono vem do token. Admin pode reservar em nome de um professor.
+ * Professor envia uma solicitação (nasce `pendente`); admin reserva já aprovada (contrato 1.5, ADR-0011).
  */
 function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }) {
   const { usuario, ehAdmin } = useAuth();
@@ -46,6 +70,12 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
   const [erro, setErro] = useState(null);
   const [aviso, setAviso] = useState('');
   const [enviando, setEnviando] = useState(false);
+
+  const avisarCriacao = (resposta) => {
+    const { texto, pendente } = mensagemCriacao(resposta, usuario);
+    if (pendente) avisar(<AvisoSolicitacao titulo={texto} />, 'sucesso', { duracao: DURACAO_AVISO_SOLICITACAO });
+    else avisar(texto);
+  };
 
   useEffect(() => {
     listarSalas().then(setSalas, (e) => {
@@ -117,7 +147,7 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
         const corpo = { ...corpoBase({ salaId, horarioIds, professorId }), data };
         if (observacao.trim()) corpo.observacao = observacao.trim();
         const reserva = await criarReserva(corpo);
-        avisar(`Reserva criada: ${reserva.sala.nome}, ${formatarDataLonga(reserva.data)}, ${reserva.inicio}–${reserva.fim}.`);
+        avisarCriacao(reserva);
         aoConcluir?.(reserva);
         aoFechar();
       }
@@ -145,7 +175,7 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
       };
       if (observacao.trim()) corpo.observacao = observacao.trim();
       const resultado = await criarReservaRecorrente(corpo);
-      avisar(`Reserva semanal criada: ${plural(resultado.reservas.length, 'data reservada', 'datas reservadas')}.`);
+      avisarCriacao(resultado.reservas);
       aoConcluir?.(resultado);
       aoFechar();
     } catch (err) {
@@ -172,7 +202,18 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
         <div className="modal-corpo-conteudo">
           {aviso && <Alerta tipo="aviso">{aviso}</Alerta>}
           <ErroApiAlerta erro={erro} />
-          <PreviaRecorrencia previa={previa} selecionadas={datasEscolhidas} aoMudar={setDatasEscolhidas} />
+          <PreviaRecorrencia
+            previa={previa}
+            selecionadas={datasEscolhidas}
+            aoMudar={setDatasEscolhidas}
+            solicitacao={!ehAdmin}
+          />
+          {!ehAdmin && (
+            <p className="ajuda">
+              As datas escolhidas vão juntas para a coordenação, como uma solicitação. O horário fica reservado para
+              você até a resposta.
+            </p>
+          )}
         </div>
         <footer className="modal-rodape">
           <button type="button" className="botao botao-secundario" onClick={aoFechar} disabled={enviando}>
@@ -196,7 +237,13 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
             onClick={confirmarRecorrencia}
             disabled={enviando || datasEscolhidas.length === 0}
           >
-            {enviando ? 'Reservando…' : `Reservar só as livres selecionadas (${datasEscolhidas.length})`}
+            {ehAdmin
+              ? enviando
+                ? 'Reservando…'
+                : `Reservar só as livres selecionadas (${datasEscolhidas.length})`
+              : enviando
+                ? 'Enviando…'
+                : `Solicitar ${plural(datasEscolhidas.length, 'data livre', 'datas livres')}`}
           </button>
         </footer>
       </>
@@ -214,7 +261,7 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
             <p>A reserva semanal vai até o fim do semestre. Escolha outra data ou peça à administração para cadastrar o semestre.</p>
           </Alerta>
         ) : (
-          <ErroApiAlerta erro={erro} titulo={erro?.codigo === 'CONFLITO_RESERVA' ? 'Horário já reservado' : undefined} />
+          <ErroApiAlerta erro={erro} titulo={tituloErro(erro)} />
         )}
 
         <div className="grade-campos">
@@ -297,6 +344,13 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
           </small>
         </div>
 
+        {!ehAdmin && (
+          <p className="nota-solicitacao">
+            <span aria-hidden="true">⏳ </span>
+            Seu pedido vai para a coordenação aprovar. Enquanto isso, o horário fica reservado para você.
+          </p>
+        )}
+
         <label className="opcao opcao-destaque">
           <input
             type="checkbox"
@@ -318,7 +372,17 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
           Cancelar
         </button>
         <button type="submit" className="botao" disabled={enviando || !salaId || !data || horarioIds.length === 0}>
-          {enviando ? (repetir ? 'Calculando…' : 'Reservando…') : repetir ? 'Ver datas da série' : 'Reservar'}
+          {enviando
+            ? repetir
+              ? 'Calculando…'
+              : ehAdmin
+                ? 'Reservando…'
+                : 'Enviando…'
+            : repetir
+              ? 'Ver datas da série'
+              : ehAdmin
+                ? 'Reservar'
+                : 'Enviar solicitação'}
         </button>
       </footer>
     </form>
@@ -326,8 +390,9 @@ function ConteudoModalReserva({ salaInicial, dataInicial, aoFechar, aoConcluir }
 }
 
 export default function ModalReserva({ aberto, aoFechar, aoConcluir, salaInicial, dataInicial }) {
+  const { ehAdmin } = useAuth();
   return (
-    <Modal aberto={aberto} titulo="Nova reserva" aoFechar={aoFechar} tamanho="grande">
+    <Modal aberto={aberto} titulo={ehAdmin ? 'Nova reserva' : 'Solicitar reserva'} aoFechar={aoFechar} tamanho="grande">
       {aberto && (
         <ConteudoModalReserva
           salaInicial={salaInicial}

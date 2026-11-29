@@ -172,7 +172,7 @@ export function criarDadosIniciais() {
     { id: 2, nome: `${ano}-2`, data_inicio: `${ano}-08-03`, data_fim: `${ano}-12-19` },
   ];
 
-  // Reservas: algumas avulsas perto de hoje e uma recorrência semanal.
+  // Reservas (contrato 1.5): uma de cada status, séries aprovada, pendente e parcialmente recusada.
   const diaIso = (t) => {
     const d = deIso(t).getDay();
     return d === 0 ? 7 : d;
@@ -183,6 +183,7 @@ export function criarDadosIniciais() {
     return t;
   };
   const h = (id) => horarios.find((x) => x.id === id);
+  const ADMIN = 1;
   const reservas = [];
   let reservaId = 1;
   const nova = (salaId, profId, data, ids, extra = {}) => {
@@ -197,46 +198,83 @@ export function criarDadosIniciais() {
       horario_inicio_id: ids[0],
       horario_fim_id: ids[ids.length - 1],
       quantidade_aulas: ids.length,
-      status: 'ativa',
+      status: 'aprovada',
       observacao: null,
       grupo_recorrencia_id: null,
       criado_por_id: profId,
       criado_em: agora,
+      decidida_em: agora,
+      decidida_por_id: ADMIN,
+      motivo_recusa: null,
       cancelada_em: null,
       cancelada_por_id: null,
       motivo_cancelamento: null,
       ...extra,
     });
   };
+  const pendente = { status: 'pendente', decidida_em: null, decidida_por_id: null };
+  // Pedidos chegam em momentos diferentes (para a ordenação "por ordem de chegada" da fila).
+  const pedidoEm = (horasAtras) => new Date(Date.now() - horasAtras * 3600 * 1000).toISOString();
 
   const grupos = [];
   const semestreAtual = semestres.find((s) => s.data_inicio <= hoje && hoje <= s.data_fim) || semestres[1];
-  const inicioGrupo = proximoDia(2, somar(hoje, -21));
-  grupos.push({
-    id: 1,
-    sala_id: 5,
-    professor_id: 2,
-    semestre_id: semestreAtual.id,
-    dia_semana: 2,
-    inicio: '07:30',
-    fim: '09:10',
-    criado_por_id: 2,
-    criado_em: agora,
-  });
-  for (let t = inicioGrupo; t <= semestreAtual.data_fim; t = somar(t, 7)) {
-    nova(5, 2, t, [1, 2], { grupo_recorrencia_id: 1, observacao: 'Programação I - ADS 1º sem.' });
-  }
+  const novoGrupo = (id, salaId, profId, primeira, ids, extraGrupo, porData) => {
+    const aulas = ids.map(h);
+    grupos.push({
+      id,
+      sala_id: salaId,
+      professor_id: profId,
+      semestre_id: semestreAtual.id,
+      dia_semana: diaIso(primeira),
+      inicio: aulas[0].inicio,
+      fim: aulas[aulas.length - 1].fim,
+      criado_por_id: profId,
+      criado_em: agora,
+      ...extraGrupo,
+    });
+    let i = 0;
+    for (let t = primeira; t <= semestreAtual.data_fim; t = somar(t, 7)) {
+      nova(salaId, profId, t, ids, { grupo_recorrencia_id: id, ...porData(t, i) });
+      i += 1;
+    }
+  };
+
+  // Série 1 (Maria, Laboratório 01, terças 07:30–09:10): aprovada, começou há 3 semanas.
+  novoGrupo(1, 5, 2, proximoDia(2, somar(hoje, -21)), [1, 2], {}, () => ({ observacao: 'Programação I - ADS 1º sem.' }));
 
   const seg = proximoDia(1, hoje);
   const qua = proximoDia(3, hoje);
   const qui = proximoDia(4, hoje);
   const sex = proximoDia(5, hoje);
+  const amanha = somar(hoje, 1);
+
+  // Série 2 (João, Laboratório 02, quartas à noite): toda pendente, aparece como um item na fila.
+  const criadoSerie2 = pedidoEm(30);
+  novoGrupo(2, 6, 3, qua, [10, 11], { criado_em: criadoSerie2 }, () => ({
+    ...pendente,
+    criado_em: criadoSerie2,
+    observacao: 'Banco de Dados II - ADS 4º sem.',
+  }));
+
+  // Série 3 (Maria, Laboratório 03, quintas de manhã): 1ª data recusada pelo admin, as demais aprovadas.
+  novoGrupo(3, 7, 2, qui, [1, 2], {}, (_t, i) =>
+    i === 0
+      ? { status: 'recusada', motivo_recusa: 'Semana de provas: o laboratório está reservado para exames.', observacao: 'Algoritmos' }
+      : { observacao: 'Algoritmos' },
+  );
+
   nova(7, 3, seg, [10, 11], { observacao: 'Banco de Dados - ADS 3º sem.' });
-  nova(1, 2, qua, [6, 7, 8]);
-  nova(10, 1, qui, [12, 13], { observacao: 'Palestra da semana acadêmica' });
-  nova(6, 3, sex, [3, 4]);
+  nova(1, 2, qua, [6, 7, 8], { ...pendente, criado_em: pedidoEm(2), observacao: 'Reunião de projeto integrador' });
+  nova(10, ADMIN, qui, [12, 13], { criado_por_id: ADMIN, observacao: 'Palestra da semana acadêmica' });
+  nova(6, 3, sex, [3, 4], { ...pendente, criado_em: pedidoEm(50) });
+  nova(9, 3, amanha, [1, 2], { ...pendente, criado_em: pedidoEm(5), observacao: 'Prática de titulação' }); // urgente (< 24 h)
   nova(7, 2, somar(hoje, -3), [1, 2], { observacao: 'Estrutura de Dados' });
-  nova(2, 2, somar(qua, 7), [10, 11]);
+  nova(7, 2, somar(hoje, -2), [3, 4], { ...pendente, observacao: 'Pedido sem resposta' }); // vira expirada na leitura
+  nova(2, 2, somar(qua, 7), [10, 11], {
+    status: 'recusada',
+    motivo_recusa: 'Sala reservada para a reunião do colegiado.',
+  });
+  nova(4, 2, somar(seg, 1), [6, 7], { criado_por_id: ADMIN, observacao: 'Reservada pela coordenação' });
   nova(8, 3, somar(seg, 1), [6, 7]);
   nova(6, 3, somar(sex, 14), [6, 7], { observacao: 'Reposição' }); // gera conflito na prévia de sextas à tarde
   nova(3, 2, somar(sex, 7), [1, 2, 3], {

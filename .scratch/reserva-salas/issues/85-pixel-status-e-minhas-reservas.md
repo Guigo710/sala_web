@@ -1,6 +1,6 @@
 # 85: Status novos na camada de API, nos mocks e em "Minhas reservas"
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Pixel
 Origem: Atlas
 Prioridade: alta (base dos tickets 86 a 88)
@@ -46,3 +46,19 @@ pendente. A API manda o **status efetivo**: o frontend nunca calcula expiração
       mostra o `detail`.
 - [ ] Mock: professor cria → `pendente`; admin cria → `aprovada`; pendente cujo início passou aparece `expirada`.
 - [ ] `npm run lint` e `npm test` verdes.
+
+## Resolução (Pixel, rodada 6)
+- Rótulos/aparência num lugar só: `src/utils/statusReserva.js` + `src/components/EtiquetaStatus.jsx` (texto sempre
+  visível, ícone `aria-hidden`, borda diferente por status: tracejada na pendente, pontilhada na expirada).
+- API (`src/api/reservas.js`): `status` repetível; `listarSolicitacoes`, `contarSolicitacoes`, `aprovarReserva`,
+  `recusarReserva`, `aprovarGrupo(grupoId, { recusarIds, motivo })`, `recusarGrupo` (testes em `api/reservas.test.js`).
+- Mock: status efetivo (pendente vencida = expirada na leitura; gravada `expirada` só em escrita), status inicial por
+  papel, conflito contra pendentes com `status`, campos novos da `Reserva` (motivo só para dono/admin), contagens do
+  grupo, rotas do §4.11 (com as escolhas do ticket 90, pontos 1 e 2). Dados: uma de cada status, série aprovada,
+  série pendente (fila), série com a 1ª data recusada, reserva do admin em nome da professora, pendente urgente (< 24 h).
+- "Minhas reservas": filtro "Situação" com as 7 opções (padrão sem `status`; `?status=` inválido, ex. `ativa`, cai no
+  padrão), etiqueta, motivo, texto da expirada, "Reservada por", "Cancelar solicitação"/"Cancelar reserva" pelo
+  `pode_cancelar`; `DialogoCancelar` com texto da pendente, estimativa pendentes + aprovadas futuras e
+  `SOLICITACAO_EXPIRADA`/`SOLICITACAO_RECUSADA` → `detail` + recarga. `DetalheReserva` com etiqueta, decisão e motivo.
+- `grep 'ativa'` em `frontend/src`: só o filtro obsoleto do mock (compatibilidade, §2.4).
+- Vitest: `MinhasReservas.test.jsx` (11), `api/mock/servidor.test.js` (+9), `api/reservas.test.js` (4).

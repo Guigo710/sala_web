@@ -4,7 +4,8 @@ import { plural } from '../utils/formatacao';
 
 /**
  * Seleção de aulas seguidas (RN03): mesmo turno, ordem consecutiva, sem buracos.
- * @param {{horario: object, livre?: boolean, passou?: boolean, reserva?: object}[]} itens
+ * @param {{horario: object, livre?: boolean, passou?: boolean, reserva?: object}[]} itens aula ocupada por
+ *   solicitação pendente (reserva.status "pendente") mostra "Aguardando aprovação · nome"
  * @param {number[]} selecionadas
  * @param {(ids: number[]) => void} aoMudar
  * @param {boolean} [permitirOcupadas] aulas ocupadas podem ser marcadas (recorrência: a prévia mostra o conflito)
@@ -41,9 +42,13 @@ export default function SeletorAulas({
               const pode = selecionavel(item);
               const marcada = selecionadas.includes(aula.id);
               const id = `${idBase}-aula-${aula.id}`;
+              const pendente = item.livre === false && item.reserva?.status === 'pendente';
+              const nome = item.reserva?.professor?.nome;
               let situacao = null;
-              if (item.livre === false) {
-                situacao = item.reserva?.professor?.nome ? `ocupada · ${item.reserva.professor.nome}` : 'ocupada';
+              if (pendente) {
+                situacao = nome ? `Aguardando aprovação · ${nome}` : 'Aguardando aprovação';
+              } else if (item.livre === false) {
+                situacao = nome ? `ocupada · ${nome}` : 'ocupada';
               } else if (item.passou) {
                 situacao = 'já passou';
               }
@@ -56,6 +61,7 @@ export default function SeletorAulas({
                       marcada ? 'marcada' : '',
                       !pode ? 'indisponivel' : '',
                       item.livre === false ? 'ocupada' : '',
+                      pendente ? 'pendente' : '',
                     ].join(' ')}
                   >
                     <input

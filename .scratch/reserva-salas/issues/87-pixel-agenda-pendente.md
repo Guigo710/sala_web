@@ -1,6 +1,6 @@
 # 87: Agenda e disponibilidade: aparência de solicitação pendente
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Pixel
 Origem: Atlas
 Prioridade: média
@@ -28,3 +28,18 @@ pendente + aprovada); spec H24; `frontend/src/pages/Agenda.jsx` (eventos), `fron
 - [ ] Contraste AA do texto do evento pendente sobre o fundo (conferir com a ferramenta do navegador; anotar no ticket).
 - [ ] Visitante vê a pendente (nome, sala, horário, "Aguardando aprovação"), sem RM e sem botões.
 - [ ] Admin aprova pelo popup e o evento muda de aparência sem recarregar a página inteira.
+
+## Resolução (Pixel, rodada 6)
+- `src/utils/eventosAgenda.js` (`paraEvento`): pendente = fundo claro na cor do tipo + listras + borda tracejada de
+  2 px na cor do tipo + texto escuro, classe `evento-pendente`, título com "(Aguardando aprovação)" (vira `title` do
+  elemento) e conteúdo com "⏳" `aria-hidden` + "Aguardando aprovação" (visível na semana/dia, `sr-only` no mês).
+- Legenda: "Aprovada" e "Aguardando aprovação (listrado, borda tracejada)".
+- `DetalheReserva`: etiqueta, "Aprovada/Recusada por … em …", motivo; admin com `pode_decidir`: "Aprovar",
+  "Recusar…" (`DialogoRecusa`), "Ver na fila de solicitações"; 409 relê a reserva; foco vai para "Fechar" depois da
+  decisão. A agenda recarrega o período e o contador depois de decidir/cancelar.
+- `DisponibilidadeDia`: "Aguardando aprovação · {nome}" com aparência própria (`disp-pendente`).
+- **Contraste (calculado com `src/utils/cores.js`, testado em `eventosAgenda.test.js`)**: texto #1c2430 sobre o
+  fundo do evento pendente de 10,6:1 (auditório) a 11,5:1 (outro laboratório); listras ≥ 13,4:1; evento aprovado
+  (branco sobre a cor do tipo) ≥ 5,0:1; etiquetas 6,4:1 a 8,5:1. Todos AA.
+- Conferido no navegador (Playwright + mock): visitante vê a pendente sem RM e sem botões; admin aprova pelo popup e o
+  evento passa de listrado a cheio sem recarregar a página (4 → 3 pendentes na semana).

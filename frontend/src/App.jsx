@@ -14,6 +14,8 @@ import NaoEncontrada from './pages/NaoEncontrada';
 // FullCalendar e o painel admin ficam em pedaços separados do bundle.
 const Agenda = lazy(() => import('./pages/Agenda'));
 const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'));
+const AdminInicio = lazy(() => import('./pages/admin/AdminInicio'));
+const AdminSolicitacoes = lazy(() => import('./pages/admin/AdminSolicitacoes'));
 const AdminSalas = lazy(() => import('./pages/admin/AdminSalas'));
 const AdminSalaEditar = lazy(() => import('./pages/admin/AdminSalaEditar'));
 const AdminEquipamentos = lazy(() => import('./pages/admin/AdminEquipamentos'));
@@ -56,7 +58,8 @@ export default function App() {
               </RotaAdmin>
             }
           >
-            <Route index element={<Navigate to="ambientes" replace />} />
+            <Route index element={<AdminInicio />} />
+            <Route path="solicitacoes" element={<AdminSolicitacoes />} />
             <Route path="ambientes" element={<AdminSalas />} />
             <Route path="ambientes/novo" element={<AdminSalaEditar />} />
             <Route path="ambientes/:id" element={<AdminSalaEditar />} />

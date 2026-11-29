@@ -1,6 +1,6 @@
 # 86: Modal de reserva e recorrência: textos de solicitação e conflitos "aguardando aprovação"
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Pixel
 Origem: Atlas
 Prioridade: alta
@@ -30,3 +30,18 @@ Referências: contrato 1.5 §3.12 (`Conflito.status`), §4.10 (`POST /reservas`,
 - [ ] Vitest: `409` com conflito `pendente` mostra "Aguardando aprovação" na lista de conflitos.
 - [ ] Prévia: data ocupada por pendente aparece em conflito com a etiqueta certa; o texto do botão muda por papel.
 - [ ] Textos revisados contra o glossário ("solicitação", "aguardando aprovação", sem "booking"/"agendamento").
+
+## Resolução (Pixel, rodada 6)
+- Texto pelo `status` da resposta (`src/utils/mensagensReserva.js`): "Solicitação enviada, aguardando aprovação: …"
+  com "O horário fica reservado para você até a coordenação responder. Acompanhe em Minhas reservas." e link para
+  `/minhas-reservas?status=pendente` (aviso de 12 s); "Reserva confirmada: …" / "Reserva confirmada em nome de …";
+  recorrência "Solicitação enviada para N datas, aguardando aprovação." × "N reservas confirmadas.".
+- Professor: título "Solicitar reserva", botão "Enviar solicitação", nota no formulário, prévia "Solicitar N datas
+  livres"; admin continua "Nova reserva"/"Reservar"/"Reservar só as livres selecionadas (N)". Botões de entrada na
+  agenda, no detalhe do ambiente e em "Minhas reservas" seguem o papel.
+- `ListaConflitos`/prévia: conflito `pendente` com etiqueta "Aguardando aprovação" e "horário segurado por outra
+  solicitação"; título do alerta "Horário aguardando aprovação de outra solicitação" quando todos são pendentes.
+  `SeletorAulas`: "Aguardando aprovação · {nome}", desabilitada, listrada. Nunca RM.
+- Vitest: `ModalReserva.test.jsx` (+7 testes; os antigos ajustados aos rótulos novos).
+- Atenção Sentinela (ticket 89): `e2e/reservas.spec.js` usa os rótulos antigos ("Nova reserva", "Reservar",
+  "Reserva criada:", "Reserva semanal criada:") e precisa ser atualizado.

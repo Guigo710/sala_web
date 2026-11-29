@@ -1,6 +1,6 @@
 # 88: Admin: fila de aprovação e contador de pendentes no menu
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Pixel
 Origem: Atlas
 Prioridade: alta
@@ -44,3 +44,22 @@ periódica); ADR-0009 (não manter API/Neon acordados); spec H18 a H21;
       (teste com relógio falso: avançar 10 min não gera chamada).
 - [ ] Ordenação e filtros refletem na URL e na chamada (`ordem=chegada`, `tipo=recorrente`, ...).
 - [ ] Navegação por teclado no diálogo de datas (caixas e botões focáveis, `Esc` fecha).
+
+## Resolução (Pixel, rodada 6)
+- `/admin/solicitacoes` (`src/pages/admin/AdminSolicitacoes.jsx`), primeira seção do admin; `/admin` vai para a fila
+  quando há pendentes, senão para ambientes (`AdminInicio.jsx`).
+- Filtros na URL (`src/utils/solicitacoes.js`): ordem (urgência/chegada), tipo, professor, de/até, ambientes (vários,
+  `<details>` com caixas); só o que difere do padrão vai na URL e na chamada.
+- Item: sala, professor, "Reservada por", data ou "Toda {dia}, … · N datas pendentes, de … a …", observação, pedido
+  em, "expira hoje às…/amanhã às…/em N dias (…)" com destaque (borda, "!" e "Urgente:" para leitor de tela) abaixo de
+  24 h. Avulsa: "Aprovar", "Recusar…"; série: "Aprovar série (N datas)", "Escolher datas…" (`DialogoDatasSerie.jsx`,
+  caixas = recusar, motivo único, resumo "Aprovar X, recusar Y"), "Recusar série…".
+- `DialogoRecusa` (compartilhado com o popup da agenda): "Motivo (opcional, o professor verá)", 200 caracteres,
+  contador. Avisos e mensagens de série; "Nada mais pendente nesta série." com listas vazias.
+- Erros: 409 de decisão → `detail` + recarrega fila e contador; 422 `SALA_INATIVA`/`PROFESSOR_INATIVO` → `detail`,
+  item mantido. Foco volta ao título "Solicitações" depois que o item decidido some.
+- Contador: `SolicitacoesProvider` + `BadgeSolicitacoes` (cabeçalho "Admin" e item "Solicitações"); atualiza ao entrar,
+  a cada troca de rota, em `visibilitychange` (visível) e depois de cada decisão; **sem `setInterval`** (grep vazio);
+  só para admin; falha esconde o badge. Nome acessível "N solicitações aguardando aprovação" (`role="img"` + `aria-label`).
+- Vitest: `AdminSolicitacoes.test.jsx` (16), `SolicitacoesProvider.test.jsx` (8, inclusive relógio falso de 10 min
+  sem chamada e sem `setInterval`), `utils/solicitacoes.test.js` (3).

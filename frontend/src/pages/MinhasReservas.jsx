@@ -8,22 +8,34 @@ import ErroApiAlerta from '../components/ErroApiAlerta';
 import EstadoVazio from '../components/EstadoVazio';
 import { formatarDataCurta, formatarDataHora } from '../utils/datas';
 import { corDoTipo, plural } from '../utils/formatacao';
+import { TEXTO_EXPIRADA, ocupaHorario, reservadaPorOutro, statusFinal } from '../utils/statusReserva';
+import { useAuth } from '../auth/contexto';
+import EtiquetaStatus from '../components/EtiquetaStatus';
 
 const ABAS = [
   { valor: 'futuras', rotulo: 'Futuras' },
   { valor: 'passadas', rotulo: 'Passadas' },
 ];
 
+/** Filtro "Situação". `''` = padrão da API (tudo menos canceladas, contrato 1.5 §4.10): não envia `status`. */
 const STATUS = [
-  { valor: 'ativa', rotulo: 'Ativas' },
+  { valor: '', rotulo: 'Todas menos canceladas' },
+  { valor: 'pendente', rotulo: 'Aguardando aprovação' },
+  { valor: 'aprovada', rotulo: 'Aprovadas' },
+  { valor: 'recusada', rotulo: 'Recusadas' },
+  { valor: 'expirada', rotulo: 'Expiradas' },
   { valor: 'cancelada', rotulo: 'Canceladas' },
   { valor: 'todas', rotulo: 'Todas' },
 ];
 
 function ItemReserva({ reserva, aoCancelar, aoCancelarGrupo, mostrarGrupo }) {
-  const cancelada = reserva.status === 'cancelada';
+  const { status } = reserva;
+  const encerrada = statusFinal(status);
   return (
-    <li className={cancelada ? 'reserva-item cancelada' : 'reserva-item'} style={{ '--cor-tipo': corDoTipo(reserva.sala.tipo) }}>
+    <li
+      className={`reserva-item reserva-${status}${encerrada ? ' encerrada' : ''}`}
+      style={{ '--cor-tipo': corDoTipo(reserva.sala.tipo) }}
+    >
       <div className="reserva-quando">
         <span className="reserva-data">{formatarDataCurta(reserva.data)}</span>
         <span className="reserva-hora">
@@ -36,11 +48,23 @@ function ItemReserva({ reserva, aoCancelar, aoCancelarGrupo, mostrarGrupo }) {
         </Link>
         <span className="texto-suave"> · {plural(reserva.quantidade_aulas, 'aula', 'aulas')}</span>
         <div className="reserva-selos">
+          <EtiquetaStatus status={status} />
           {reserva.grupo_recorrencia_id && <span className="selo selo-recorrente">↻ Semanal</span>}
-          {cancelada && <span className="selo selo-cancelada">Cancelada</span>}
         </div>
         {reserva.observacao && <p className="reserva-obs">{reserva.observacao}</p>}
-        {cancelada && (
+        {reservadaPorOutro(reserva) && (
+          <p className="reserva-obs texto-suave">Reservada por {reserva.criado_por.nome}</p>
+        )}
+        {status === 'pendente' && (
+          <p className="reserva-obs texto-suave">O horário fica reservado para você até a coordenação responder.</p>
+        )}
+        {status === 'recusada' && (
+          <p className="reserva-obs reserva-motivo">
+            {reserva.motivo_recusa ? `Motivo: ${reserva.motivo_recusa}` : 'Recusada sem motivo informado.'}
+          </p>
+        )}
+        {status === 'expirada' && <p className="reserva-obs texto-suave">{TEXTO_EXPIRADA}</p>}
+        {status === 'cancelada' && (
           <p className="reserva-obs texto-suave">
             Cancelada em {formatarDataHora(reserva.cancelada_em)}
             {reserva.cancelada_por ? ` por ${reserva.cancelada_por.nome}` : ''}
@@ -51,10 +75,10 @@ function ItemReserva({ reserva, aoCancelar, aoCancelarGrupo, mostrarGrupo }) {
       <div className="reserva-acoes">
         {reserva.pode_cancelar && (
           <button type="button" className="botao botao-secundario botao-pequeno" onClick={() => aoCancelar(reserva)}>
-            Cancelar
+            {status === 'pendente' ? 'Cancelar solicitação' : 'Cancelar reserva'}
           </button>
         )}
-        {mostrarGrupo && reserva.grupo_recorrencia_id && reserva.status === 'ativa' && (
+        {mostrarGrupo && reserva.grupo_recorrencia_id && ocupaHorario(status) && (
           <button type="button" className="botao-link" onClick={() => aoCancelarGrupo(reserva)}>
             Cancelar todas as próximas desta recorrência
           </button>
@@ -67,15 +91,20 @@ function ItemReserva({ reserva, aoCancelar, aoCancelarGrupo, mostrarGrupo }) {
 export default function MinhasReservas() {
   const [params, setParams] = useSearchParams();
   const periodo = params.get('periodo') === 'passadas' ? 'passadas' : 'futuras';
-  const status = STATUS.some((s) => s.valor === params.get('status')) ? params.get('status') : 'ativa';
+  const { ehAdmin } = useAuth();
+  const status = STATUS.some((s) => s.valor && s.valor === params.get('status')) ? params.get('status') : '';
   const [cancelando, setCancelando] = useState(null);
 
-  const carregar = useCallback(() => listarMinhasReservas({ periodo, status }), [periodo, status]);
+  const carregar = useCallback(
+    () => listarMinhasReservas({ periodo, status: status || undefined }),
+    [periodo, status],
+  );
   const { dados: reservas, erro, carregando, recarregar } = useCarregar(carregar);
 
   const mudar = (chave, valor) => {
     const novo = new URLSearchParams(params);
-    novo.set(chave, valor);
+    if (valor) novo.set(chave, valor);
+    else novo.delete(chave);
     setParams(novo, { replace: true });
   };
 
@@ -91,10 +120,13 @@ export default function MinhasReservas() {
       <div className="pagina-titulo pagina-titulo-com-acoes">
         <div>
           <h1>Minhas reservas</h1>
-          <p className="texto-suave">Suas reservas avulsas e semanais. Você pode cancelar até o início da aula.</p>
+          <p className="texto-suave">
+            Suas reservas e solicitações, avulsas e semanais. Solicitações aguardam a aprovação da coordenação; você
+            pode cancelar até o início da aula.
+          </p>
         </div>
         <Link to="/agenda" className="botao">
-          Nova reserva
+          {ehAdmin ? 'Nova reserva' : 'Solicitar reserva'}
         </Link>
       </div>
 
@@ -135,12 +167,18 @@ export default function MinhasReservas() {
         {reservas &&
           (reservas.length === 0 ? (
             <EstadoVazio
-              titulo={periodo === 'futuras' ? 'Você não tem reservas futuras.' : 'Nenhuma reserva passada.'}
+              titulo={
+                status
+                  ? 'Nenhuma reserva nesta situação.'
+                  : periodo === 'futuras'
+                    ? 'Você não tem reservas futuras.'
+                    : 'Nenhuma reserva passada.'
+              }
             >
-              {periodo === 'futuras' && status !== 'cancelada' && (
+              {periodo === 'futuras' && !status && (
                 <p>
                   Veja os <Link to="/ambientes">ambientes</Link> ou use a <Link to="/agenda">agenda</Link> para
-                  reservar.
+                  {ehAdmin ? ' reservar.' : ' solicitar uma reserva.'}
                 </p>
               )}
             </EstadoVazio>
