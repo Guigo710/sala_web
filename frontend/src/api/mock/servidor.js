@@ -91,33 +91,61 @@ const salaMini = (id) => {
   const s = db.salas.find((x) => x.id === id);
   return { id: s.id, nome: s.nome, tipo: s.tipo };
 };
+// ---------- status efetivo (contrato 1.5 §2.4, ADR-0011) ----------
+// Pendente cujo início já chegou É expirada, mesmo antes de ser gravada assim. Leituras nunca escrevem.
+const statusEfetivo = (r) => (r.status === 'pendente' && momento(r.data, r.inicio) <= new Date() ? 'expirada' : r.status);
+const ocupa = (r) => ['pendente', 'aprovada'].includes(statusEfetivo(r));
+/** Persistência preguiçosa: só quando a linha atrapalha uma escrita. */
+const gravarExpiracao = (r) => {
+  if (r.status === 'pendente' && statusEfetivo(r) === 'expirada') r.status = 'expirada';
+};
+/** ISO 8601 com o fuso do navegador (o mock não tem TZ de servidor). */
+const isoComFuso = (data, hora) => {
+  const d = momento(data, hora);
+  const min = -d.getTimezoneOffset();
+  const sinal = min >= 0 ? '+' : '-';
+  const abs = Math.abs(min);
+  return `${data}T${hora}:00${sinal}${dois(Math.floor(abs / 60))}:${dois(abs % 60)}`;
+};
+
 const podeCancelar = (r, u) => {
-  if (!u || r.status !== 'ativa') return false;
+  const st = statusEfetivo(r);
+  if (!u || !['pendente', 'aprovada'].includes(st)) return false;
   if (u.papel === 'admin') return true;
   return r.professor_id === u.id && new Date() < momento(r.data, r.inicio);
 };
-const reservaJson = (r, u) => ({
-  id: r.id,
-  sala: salaMini(r.sala_id),
-  professor: pessoa(r.professor_id),
-  data: r.data,
-  inicio: r.inicio,
-  fim: r.fim,
-  horario_inicio_id: r.horario_inicio_id,
-  horario_fim_id: r.horario_fim_id,
-  quantidade_aulas: r.quantidade_aulas,
-  status: r.status,
-  observacao: r.observacao,
-  grupo_recorrencia_id: r.grupo_recorrencia_id,
-  criado_em: r.criado_em,
-  cancelada_em: r.cancelada_em,
-  cancelada_por: r.cancelada_por_id ? pessoa(r.cancelada_por_id) : null,
-  motivo_cancelamento: r.motivo_cancelamento,
-  pode_cancelar: podeCancelar(r, u),
-});
+const veMotivo = (r, u) => Boolean(u && (u.papel === 'admin' || u.id === r.professor_id));
+const reservaJson = (r, u) => {
+  const st = statusEfetivo(r);
+  return {
+    id: r.id,
+    sala: salaMini(r.sala_id),
+    professor: pessoa(r.professor_id),
+    data: r.data,
+    inicio: r.inicio,
+    fim: r.fim,
+    horario_inicio_id: r.horario_inicio_id,
+    horario_fim_id: r.horario_fim_id,
+    quantidade_aulas: r.quantidade_aulas,
+    status: st,
+    observacao: r.observacao,
+    grupo_recorrencia_id: r.grupo_recorrencia_id,
+    criado_em: r.criado_em,
+    criado_por: pessoa(r.criado_por_id),
+    decidida_em: r.decidida_em ?? null,
+    decidida_por: r.decidida_por_id ? pessoa(r.decidida_por_id) : null,
+    motivo_recusa: st === 'recusada' && veMotivo(r, u) ? (r.motivo_recusa ?? null) : null,
+    cancelada_em: r.cancelada_em,
+    cancelada_por: r.cancelada_por_id ? pessoa(r.cancelada_por_id) : null,
+    motivo_cancelamento: r.motivo_cancelamento,
+    pode_cancelar: podeCancelar(r, u),
+    pode_decidir: Boolean(u?.papel === 'admin' && st === 'pendente'),
+  };
+};
 const semestreJson = (s) => ({ ...s });
 const grupoJson = (g) => {
   const ocorrencias = db.reservas.filter((r) => r.grupo_recorrencia_id === g.id);
+  const conta = (st) => ocorrencias.filter((r) => statusEfetivo(r) === st).length;
   return {
     id: g.id,
     sala: salaMini(g.sala_id),
@@ -128,7 +156,9 @@ const grupoJson = (g) => {
     fim: g.fim,
     criado_em: g.criado_em,
     total_ocorrencias: ocorrencias.length,
-    ocorrencias_ativas: ocorrencias.filter((r) => r.status === 'ativa').length,
+    ocorrencias_ativas: conta('pendente') + conta('aprovada'),
+    ocorrencias_pendentes: conta('pendente'),
+    ocorrencias_aprovadas: conta('aprovada'),
   };
 };
 const conflitoJson = (r) => ({
@@ -138,6 +168,7 @@ const conflitoJson = (r) => ({
   reserva_id: r.id,
   sala_id: r.sala_id,
   professor: pessoa(r.professor_id),
+  status: statusEfetivo(r),
 });
 const ordenarHorarios = (lista) =>
   [...lista].sort((a, b) => TURNO_ORDEM[a.turno] - TURNO_ORDEM[b.turno] || a.ordem - b.ordem);
@@ -201,12 +232,19 @@ function donoDaReserva(corpo, u) {
   return p.id;
 }
 
+/** Reservas que ocupam o horário (pendente ou aprovada, pelo status efetivo) e sobrepõem o bloco. */
 const conflitosEm = (salaId, data, inicio, fim) =>
   db.reservas.filter(
-    (r) => r.status === 'ativa' && r.sala_id === salaId && r.data === data && sobrepoe(inicio, fim, r.inicio, r.fim),
+    (r) => ocupa(r) && r.sala_id === salaId && r.data === data && sobrepoe(inicio, fim, r.inicio, r.fim),
   );
+/** Antes de gravar: pendentes vencidas que sobrepõem o pedido viram `expirada` (ADR-0011, persistência preguiçosa). */
+const expirarVencidasEm = (salaId, data, inicio, fim) =>
+  db.reservas
+    .filter((r) => r.sala_id === salaId && r.data === data && sobrepoe(inicio, fim, r.inicio, r.fim))
+    .forEach(gravarExpiracao);
 
 function criarRegistroReserva(sala, dono, u, data, bloco, observacao, grupoId = null) {
+  const agora = agoraIso();
   const r = {
     id: db.seq.reserva++,
     sala_id: sala.id,
@@ -217,11 +255,15 @@ function criarRegistroReserva(sala, dono, u, data, bloco, observacao, grupoId = 
     horario_inicio_id: bloco.aulas[0].id,
     horario_fim_id: bloco.aulas[bloco.aulas.length - 1].id,
     quantidade_aulas: bloco.aulas.length,
-    status: 'ativa',
+    // Professor solicita (pendente); admin já cria aprovada, também em nome de outro (§2.4).
+    status: u.papel === 'admin' ? 'aprovada' : 'pendente',
     observacao: textoOuNulo(observacao),
     grupo_recorrencia_id: grupoId,
     criado_por_id: u.id,
-    criado_em: agoraIso(),
+    criado_em: agora,
+    decidida_em: u.papel === 'admin' ? agora : null,
+    decidida_por_id: u.papel === 'admin' ? u.id : null,
+    motivo_recusa: null,
     cancelada_em: null,
     cancelada_por_id: null,
     motivo_cancelamento: null,
@@ -322,7 +364,9 @@ rota('GET', '/salas/{id}/disponibilidade', ({ p, u, q }) => {
       horario: h,
       livre: !r,
       passou: momento(data, h.inicio) <= new Date(),
-      reserva: r ? { id: r.id, professor: pessoa(r.professor_id), inicio: r.inicio, fim: r.fim } : null,
+      reserva: r
+        ? { id: r.id, professor: pessoa(r.professor_id), inicio: r.inicio, fim: r.fim, status: statusEfetivo(r) }
+        : null,
     };
   });
   return { sala_id: s.id, data, dia_semana: dia, aulas };
@@ -669,6 +713,7 @@ rota('POST', '/reservas', ({ u, corpo }) => {
   const conflitos = conflitosEm(sala.id, corpo.data, bloco.inicio, bloco.fim);
   if (conflitos.length)
     falha(409, 'CONFLITO_RESERVA', 'Sala não disponível neste horário.', { conflitos: conflitos.map(conflitoJson) });
+  expirarVencidasEm(sala.id, corpo.data, bloco.inicio, bloco.fim);
   return [201, reservaJson(criarRegistroReserva(sala, dono, u, corpo.data, bloco, corpo.observacao), u)];
 });
 rota('POST', '/reservas/recorrentes/previa', ({ u, corpo }) => {
@@ -697,11 +742,13 @@ rota('POST', '/reservas/recorrentes', ({ u, corpo }) => {
   const { sala, bloco, semestre, datas } = serie(corpo, u);
   const dono = donoDaReserva(corpo, u);
   if (!corpo.datas?.length) validacao('body.datas', 'lista vazia');
+  if (new Set(corpo.datas).size !== corpo.datas.length) validacao('body.datas', 'datas repetidas');
   if (corpo.datas.some((d) => !datas.includes(d)))
     falha(422, 'DATA_FORA_DA_SERIE', 'Alguma data enviada não pertence à série semanal.');
   const conflitos = corpo.datas.flatMap((d) => conflitosEm(sala.id, d, bloco.inicio, bloco.fim));
   if (conflitos.length)
     falha(409, 'CONFLITO_RESERVA', 'Algumas datas ficaram ocupadas.', { conflitos: conflitos.map(conflitoJson) });
+  corpo.datas.forEach((d) => expirarVencidasEm(sala.id, d, bloco.inicio, bloco.fim));
   const grupo = {
     id: db.seq.grupo++,
     sala_id: sala.id,
@@ -725,7 +772,15 @@ const ordenarReservas = (lista, desc = false) =>
       a.data.localeCompare(b.data) || a.inicio.localeCompare(b.inicio) || salaMini(a.sala_id).nome.localeCompare(salaMini(b.sala_id).nome);
     return desc ? -c : c;
   });
-const filtrarStatus = (lista, status = 'ativa') => (status === 'todas' ? lista : lista.filter((r) => r.status === status));
+const STATUS_VALIDOS = ['pendente', 'aprovada', 'recusada', 'expirada', 'cancelada', 'todas', 'ativa'];
+/** Filtro `status` repetível pelo status efetivo; `ativa` = obsoleto (pendente + aprovada). */
+function filtrarStatus(lista, valores, padrao) {
+  const pedidos = valores.length ? valores : padrao;
+  if (pedidos.some((v) => !STATUS_VALIDOS.includes(v))) validacao('query.status', 'valor desconhecido');
+  if (pedidos.includes('todas')) return lista;
+  const aceitos = new Set(pedidos.flatMap((v) => (v === 'ativa' ? ['pendente', 'aprovada'] : [v])));
+  return lista.filter((r) => aceitos.has(statusEfetivo(r)));
+}
 rota('GET', '/reservas', ({ u, q }) => {
   const modos = ['mes', 'data', 'de'].filter((k) => q.get(k));
   if (modos.length !== 1) falha(422, 'INTERVALO_INVALIDO', 'Informe exatamente um período: mes, data ou de/ate.');
@@ -748,7 +803,8 @@ rota('GET', '/reservas', ({ u, q }) => {
   let lista = db.reservas.filter((r) => r.data >= de && r.data <= ate);
   if (salas.length) lista = lista.filter((r) => salas.includes(r.sala_id));
   if (q.get('professor_id')) lista = lista.filter((r) => r.professor_id === Number(q.get('professor_id')));
-  return ordenarReservas(filtrarStatus(lista, q.get('status') || 'ativa')).map((r) => reservaJson(r, u));
+  lista = filtrarStatus(lista, q.getAll('status'), ['pendente', 'aprovada']);
+  return ordenarReservas(lista).map((r) => reservaJson(r, u));
 });
 rota('GET', '/reservas/minhas', ({ u, q }) => {
   exigirProfessor(u);
@@ -757,9 +813,157 @@ rota('GET', '/reservas/minhas', ({ u, q }) => {
   let lista = db.reservas.filter((r) => r.professor_id === u.id);
   if (periodo === 'futuras') lista = lista.filter((r) => momento(r.data, r.fim) > agora);
   if (periodo === 'passadas') lista = lista.filter((r) => momento(r.data, r.fim) <= agora);
-  lista = filtrarStatus(lista, q.get('status') || 'ativa');
+  lista = filtrarStatus(lista, q.getAll('status'), ['pendente', 'aprovada', 'recusada', 'expirada']);
   return ordenarReservas(lista, periodo !== 'futuras').map((r) => reservaJson(r, u));
 });
+
+// Aprovação (admin, §4.11). Declaradas antes de /reservas/{id}, como no backend.
+const pendentes = (lista) => lista.filter((r) => statusEfetivo(r) === 'pendente');
+function itensDaFila(u) {
+  const avulsas = pendentes(db.reservas.filter((r) => !r.grupo_recorrencia_id)).map((r) => ({ reservas: [r], grupo: null }));
+  const series = db.grupos
+    .map((g) => ({ grupo: g, reservas: ordenarReservas(pendentes(db.reservas.filter((r) => r.grupo_recorrencia_id === g.id))) }))
+    .filter((i) => i.reservas.length > 0);
+  return [...avulsas, ...series].map(({ grupo, reservas }) => {
+    const primeira = reservas[0];
+    const ultima = reservas[reservas.length - 1];
+    return {
+      tipo: grupo ? 'recorrente' : 'avulsa',
+      reserva_id: grupo ? null : primeira.id,
+      grupo_recorrencia_id: grupo ? grupo.id : null,
+      sala: salaMini(primeira.sala_id),
+      professor: pessoa(primeira.professor_id),
+      criado_por: pessoa(grupo ? grupo.criado_por_id : primeira.criado_por_id),
+      criado_em: grupo ? grupo.criado_em : primeira.criado_em,
+      dia_semana: diaSemana(primeira.data),
+      inicio: primeira.inicio,
+      fim: primeira.fim,
+      observacao: primeira.observacao,
+      primeira_data: primeira.data,
+      ultima_data: ultima.data,
+      pendentes: reservas.length,
+      expira_em: isoComFuso(primeira.data, primeira.inicio),
+      reservas: reservas.map((r) => reservaJson(r, u)),
+      _expira: momento(primeira.data, primeira.inicio).getTime(),
+      _id: grupo ? grupo.id : primeira.id,
+    };
+  });
+}
+const limparItem = ({ _expira, _id, ...resto }) => resto;
+rota('GET', '/reservas/solicitacoes', ({ u, q }) => {
+  exigirAdmin(u);
+  const de = q.get('de');
+  const ate = q.get('ate');
+  if (de && ate && ate < de) falha(422, 'INTERVALO_INVALIDO', 'A data final deve ser igual ou posterior à inicial.');
+  const tipo = q.get('tipo');
+  if (tipo && !['avulsa', 'recorrente'].includes(tipo)) validacao('query.tipo', 'valor desconhecido');
+  const ordem = q.get('ordem') || 'urgencia';
+  if (!['urgencia', 'chegada'].includes(ordem)) validacao('query.ordem', 'valor desconhecido');
+  const salas = q.getAll('sala_id').map(Number);
+  let lista = itensDaFila(u);
+  if (salas.length) lista = lista.filter((i) => salas.includes(i.sala.id));
+  if (q.get('professor_id')) lista = lista.filter((i) => i.professor.id === Number(q.get('professor_id')));
+  if (tipo) lista = lista.filter((i) => i.tipo === tipo);
+  if (de || ate)
+    lista = lista.filter((i) => i.reservas.some((r) => (!de || r.data >= de) && (!ate || r.data <= ate)));
+  lista.sort((a, b) =>
+    ordem === 'chegada'
+      ? a.criado_em.localeCompare(b.criado_em) || a._expira - b._expira
+      : a._expira - b._expira || a.criado_em.localeCompare(b.criado_em) || a._id - b._id,
+  );
+  return lista.map(limparItem);
+});
+rota('GET', '/reservas/solicitacoes/contagem', ({ u }) => {
+  exigirAdmin(u);
+  const lista = itensDaFila(u).sort((a, b) => a._expira - b._expira);
+  return {
+    solicitacoes: lista.length,
+    reservas: lista.reduce((n, i) => n + i.pendentes, 0),
+    proxima_expiracao: lista[0]?.expira_em ?? null,
+  };
+});
+const MSG_EXPIRADA = 'O horário desta solicitação já começou; ela expirou e o horário foi liberado.';
+/** Tabela de status das decisões (§4.11). Pendente vencida é gravada `expirada` antes do 409. */
+function exigirPendente(r) {
+  const st = statusEfetivo(r);
+  if (st === 'pendente') return;
+  gravarExpiracao(r);
+  if (st === 'expirada') falha(409, 'SOLICITACAO_EXPIRADA', MSG_EXPIRADA);
+  if (st === 'aprovada') falha(409, 'SOLICITACAO_JA_APROVADA', 'Esta solicitação já foi aprovada.');
+  if (st === 'recusada') falha(409, 'SOLICITACAO_RECUSADA', 'Esta solicitação já foi recusada.');
+  falha(409, 'RESERVA_JA_CANCELADA', 'Esta solicitação foi cancelada pelo professor.');
+}
+function exigirAtivosParaAprovar(salaId, professorId) {
+  if (!db.salas.find((s) => s.id === salaId)?.ativo)
+    falha(422, 'SALA_INATIVA', 'Este ambiente foi desativado; a solicitação não pode ser aprovada. Recuse-a.');
+  if (!db.professores.find((p) => p.id === professorId)?.ativo)
+    falha(422, 'PROFESSOR_INATIVO', 'A conta deste professor está inativa; a solicitação não pode ser aprovada. Recuse-a.');
+}
+function motivoRecusa(corpo) {
+  const m = corpo?.motivo;
+  if (m !== undefined && m !== null && typeof m !== 'string') validacao('body.motivo', 'deve ser texto');
+  if (typeof m === 'string' && m.length > 200) validacao('body.motivo', 'no máximo 200 caracteres');
+  return textoOuNulo(m);
+}
+const decidir = (r, u, status, motivo = null) => {
+  r.status = status;
+  r.decidida_em = agoraIso();
+  r.decidida_por_id = u.id;
+  r.motivo_recusa = status === 'recusada' ? motivo : null;
+};
+const acharReserva = (id) => db.reservas.find((x) => x.id === Number(id)) || naoEncontrado();
+rota('POST', '/reservas/{id}/aprovar', ({ u, p }) => {
+  exigirAdmin(u);
+  const r = acharReserva(p.id);
+  exigirPendente(r);
+  exigirAtivosParaAprovar(r.sala_id, r.professor_id);
+  decidir(r, u, 'aprovada');
+  return reservaJson(r, u);
+});
+rota('POST', '/reservas/{id}/recusar', ({ u, p, corpo }) => {
+  exigirAdmin(u);
+  const r = acharReserva(p.id);
+  const motivo = motivoRecusa(corpo);
+  exigirPendente(r);
+  decidir(r, u, 'recusada', motivo);
+  return reservaJson(r, u);
+});
+const decisaoGrupo = (g, u, aprovadas, recusadas) => ({
+  grupo: grupoJson(g),
+  reservas: ordenarReservas(db.reservas.filter((r) => r.grupo_recorrencia_id === g.id)).map((r) => reservaJson(r, u)),
+  aprovadas_ids: aprovadas.map((r) => r.id),
+  recusadas_ids: recusadas.map((r) => r.id),
+});
+const ocorrenciasDoGrupo = (g) => db.reservas.filter((r) => r.grupo_recorrencia_id === g.id).sort((a, b) => a.id - b.id);
+rota('POST', '/reservas/grupos/{id}/aprovar', ({ u, p, corpo }) => {
+  exigirAdmin(u);
+  const g = db.grupos.find((x) => x.id === Number(p.id)) || naoEncontrado();
+  const recusarIds = (corpo?.recusar_ids ?? []).map(Number);
+  if (new Set(recusarIds).size !== recusarIds.length) validacao('body.recusar_ids', 'ids repetidos');
+  const ocorrencias = ocorrenciasDoGrupo(g);
+  if (recusarIds.some((id) => !ocorrencias.some((r) => r.id === id)))
+    falha(422, 'RESERVA_FORA_DO_GRUPO', 'Alguma reserva informada não pertence a esta série.');
+  const motivo = motivoRecusa(corpo);
+  ocorrencias.forEach(gravarExpiracao);
+  const abertas = ocorrencias.filter((r) => r.status === 'pendente');
+  const aRecusar = abertas.filter((r) => recusarIds.includes(r.id));
+  const aAprovar = abertas.filter((r) => !recusarIds.includes(r.id));
+  if (aAprovar.length) exigirAtivosParaAprovar(g.sala_id, g.professor_id);
+  aRecusar.forEach((r) => decidir(r, u, 'recusada', motivo));
+  aAprovar.forEach((r) => decidir(r, u, 'aprovada'));
+  return decisaoGrupo(g, u, aAprovar, aRecusar);
+});
+rota('POST', '/reservas/grupos/{id}/recusar', ({ u, p, corpo }) => {
+  exigirAdmin(u);
+  const g = db.grupos.find((x) => x.id === Number(p.id)) || naoEncontrado();
+  const motivo = motivoRecusa(corpo);
+  const ocorrencias = ocorrenciasDoGrupo(g);
+  ocorrencias.forEach(gravarExpiracao);
+  const abertas = ocorrencias.filter((r) => r.status === 'pendente');
+  abertas.forEach((r) => decidir(r, u, 'recusada', motivo));
+  return decisaoGrupo(g, u, [], abertas);
+});
+
 const acharGrupo = (id, u) => {
   const g = db.grupos.find((x) => x.id === Number(id)) || naoEncontrado();
   if (u.papel !== 'admin' && g.professor_id !== u.id) falha(403, 'SEM_PERMISSAO', 'Esta recorrência é de outro professor.');
@@ -777,21 +981,23 @@ rota('POST', '/reservas/grupos/{id}/cancelar', ({ u, p, corpo }) => {
   exigirProfessor(u);
   const g = acharGrupo(p.id, u);
   const agora = new Date();
-  const alvo = db.reservas.filter(
-    (r) => r.grupo_recorrencia_id === g.id && r.status === 'ativa' && momento(r.data, r.inicio) > agora,
-  );
+  const alvo = db.reservas.filter((r) => r.grupo_recorrencia_id === g.id && ocupa(r) && momento(r.data, r.inicio) > agora);
   alvo.forEach((r) => cancelar(r, u, corpo?.motivo));
   return { grupo_recorrencia_id: g.id, canceladas: alvo.length, reservas_ids: alvo.map((r) => r.id) };
 });
-rota('GET', '/reservas/{id}', ({ u, p }) =>
-  reservaJson(db.reservas.find((r) => r.id === Number(p.id)) || naoEncontrado(), u),
-);
+rota('GET', '/reservas/{id}', ({ u, p }) => reservaJson(acharReserva(p.id), u));
 rota('POST', '/reservas/{id}/cancelar', ({ u, p, corpo }) => {
   exigirProfessor(u);
-  const r = db.reservas.find((x) => x.id === Number(p.id)) || naoEncontrado();
+  const r = acharReserva(p.id);
   if (u.papel !== 'admin' && r.professor_id !== u.id) falha(403, 'SEM_PERMISSAO', 'Esta reserva é de outro professor.');
-  if (r.status === 'cancelada') falha(409, 'RESERVA_JA_CANCELADA', 'Esta reserva já foi cancelada.');
-  if (u.papel !== 'admin' && momento(r.data, r.inicio) <= new Date())
+  const st = statusEfetivo(r);
+  if (st === 'expirada') {
+    gravarExpiracao(r);
+    falha(409, 'SOLICITACAO_EXPIRADA', MSG_EXPIRADA);
+  }
+  if (st === 'recusada') falha(409, 'SOLICITACAO_RECUSADA', 'Esta solicitação foi recusada; não há o que cancelar.');
+  if (st === 'cancelada') falha(409, 'RESERVA_JA_CANCELADA', 'Esta reserva já foi cancelada.');
+  if (st === 'aprovada' && u.papel !== 'admin' && momento(r.data, r.inicio) <= new Date())
     falha(422, 'RESERVA_JA_INICIADA', 'A aula já começou; não é mais possível cancelar.');
   cancelar(r, u, corpo?.motivo);
   return reservaJson(r, u);

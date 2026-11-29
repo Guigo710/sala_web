@@ -1,6 +1,8 @@
 import { NavLink, Outlet } from 'react-router';
+import BadgeSolicitacoes from '../../components/BadgeSolicitacoes';
 
 const SECOES = [
+  { para: 'solicitacoes', rotulo: 'Solicitações', badge: true },
   { para: 'ambientes', rotulo: 'Ambientes' },
   { para: 'equipamentos', rotulo: 'Equipamentos' },
   { para: 'softwares', rotulo: 'Softwares' },
@@ -21,6 +23,7 @@ export default function AdminLayout() {
             <li key={s.para}>
               <NavLink to={s.para} className={({ isActive }) => (isActive ? 'admin-nav-link ativo' : 'admin-nav-link')}>
                 {s.rotulo}
+                {s.badge && <BadgeSolicitacoes />}
               </NavLink>
             </li>
           ))}

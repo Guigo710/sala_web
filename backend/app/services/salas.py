@@ -25,6 +25,7 @@ from app.schemas.comum import HorarioAula as HorarioSaida
 from app.services import apresentacao
 from app.services.aulas import ordem_turno_sql, validar_bloco
 from app.services.comum import commit_traduzindo, escapar_like
+from app.services.status_reserva import ocupa_horario_sql, status_efetivo
 
 _CARREGAR = (selectinload(Sala.equipamentos), selectinload(Sala.fotos), selectinload(Sala.softwares))
 
@@ -90,7 +91,7 @@ def listar(
         stmt = stmt.where(
             ~exists().where(
                 Reserva.sala_id == Sala.id,
-                Reserva.status == "ativa",
+                ocupa_horario_sql(agora()),
                 Reserva.data == data,
                 Reserva.inicio < fim,
                 Reserva.fim > inicio,
@@ -108,12 +109,12 @@ def disponibilidade(db: Session, sala_id: int, usuario: Professor | None, data: 
         .where(HorarioAula.ativo.is_(True), literal(dia, SmallInteger) == any_(HorarioAula.dias_semana))
         .order_by(ordem_turno_sql, HorarioAula.ordem)
     ).all()
+    ref = agora()
     reservas = db.scalars(
         select(Reserva)
-        .where(Reserva.sala_id == sala.id, Reserva.data == data, Reserva.status == "ativa")
+        .where(Reserva.sala_id == sala.id, Reserva.data == data, ocupa_horario_sql(ref))
         .order_by(Reserva.inicio)
     ).unique().all()
-    ref = agora()
     itens = []
     for aula in aulas:
         ocupante = next((r for r in reservas if r.inicio < aula.fim and r.fim > aula.inicio), None)
@@ -128,6 +129,7 @@ def disponibilidade(db: Session, sala_id: int, usuario: Professor | None, data: 
                         professor=apresentacao.pessoa(ocupante.professor),
                         inicio=ocupante.inicio,
                         fim=ocupante.fim,
+                        status=status_efetivo(ocupante, ref),
                     )
                     if ocupante
                     else None

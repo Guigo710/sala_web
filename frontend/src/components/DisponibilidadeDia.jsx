@@ -5,7 +5,10 @@ import { agruparPorTurno } from '../utils/aulas';
 import Carregando from './Carregando';
 import ErroApiAlerta from './ErroApiAlerta';
 
-/** Grade do dia de uma sala: livre / ocupada (professor) / passou. `versao` força recarregar. */
+/**
+ * Grade do dia de uma sala: livre / aguardando aprovação (solicitação pendente) / ocupada (aprovada) / passou.
+ * `versao` força recarregar.
+ */
 export default function DisponibilidadeDia({ salaId, data, versao = 0 }) {
   const carregar = useCallback(
     () => (versao >= 0 ? obterDisponibilidade(salaId, data) : null),
@@ -34,9 +37,14 @@ export default function DisponibilidadeDia({ salaId, data, versao = 0 }) {
               const item = porId.get(h.id);
               let classe = 'livre';
               let texto = 'Livre';
-              if (!item.livre) {
+              const nome = item.reserva?.professor?.nome;
+              if (!item.livre && item.reserva?.status === 'pendente') {
+                // Solicitação pendente segura o horário (contrato 1.5 §4.3): aparência própria, nunca RM.
+                classe = 'pendente';
+                texto = nome ? `Aguardando aprovação · ${nome}` : 'Aguardando aprovação';
+              } else if (!item.livre) {
                 classe = 'ocupada';
-                texto = item.reserva?.professor?.nome ? `Ocupada · ${item.reserva.professor.nome}` : 'Ocupada';
+                texto = nome ? `Ocupada · ${nome}` : 'Ocupada';
               } else if (item.passou) {
                 classe = 'passou';
                 texto = 'Já passou';
@@ -46,7 +54,10 @@ export default function DisponibilidadeDia({ salaId, data, versao = 0 }) {
                   <span className="disp-aula">
                     {h.ordem}ª · {h.inicio}–{h.fim}
                   </span>
-                  <span className="disp-status">{texto}</span>
+                  <span className="disp-status">
+                    {classe === 'pendente' && <span aria-hidden="true">⏳ </span>}
+                    {texto}
+                  </span>
                 </li>
               );
             })}

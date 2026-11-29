@@ -23,6 +23,8 @@ import {
   paraMinutos,
 } from '../utils/datas';
 import { corDoTipo } from '../utils/formatacao';
+import { paraEvento } from '../utils/eventosAgenda';
+import { useContadorSolicitacoes } from '../components/solicitacoes';
 
 const PADRAO_MIN = '07:00:00';
 const PADRAO_MAX = '23:00:00';
@@ -41,25 +43,21 @@ function configuracaoDaGrade(horarios) {
   };
 }
 
-function paraEvento(r) {
-  const cor = corDoTipo(r.sala.tipo);
-  return {
-    id: String(r.id),
-    title: `${r.sala.nome} · ${r.professor.nome}`,
-    start: `${r.data}T${r.inicio}`,
-    end: `${r.data}T${r.fim}`,
-    backgroundColor: cor,
-    borderColor: cor,
-    textColor: '#fff',
-    extendedProps: { reserva: r },
-  };
-}
-
 function ConteudoEvento({ event, view }) {
   const r = event.extendedProps.reserva;
   const compacto = view.type === 'dayGridMonth';
+  const pendente = r.status === 'pendente';
   return (
     <div className={compacto ? 'evento evento-compacto' : 'evento'}>
+      {pendente && (
+        <>
+          <span className="evento-icone" aria-hidden="true">
+            ⏳{' '}
+          </span>
+          <span className={compacto ? 'sr-only' : 'evento-status'}>Aguardando aprovação{compacto ? ': ' : ''}</span>
+          {!compacto && <br />}
+        </>
+      )}
       <span className="evento-hora">
         {r.inicio}
         {compacto ? '' : `–${r.fim}`}
@@ -74,8 +72,9 @@ function ConteudoEvento({ event, view }) {
 const telaEstreita = () => typeof window !== 'undefined' && window.matchMedia?.('(max-width: 640px)').matches;
 
 export default function Agenda() {
-  const { usuario } = useAuth();
+  const { usuario, ehAdmin } = useAuth();
   const { avisar } = useAvisos();
+  const { atualizar: atualizarContador } = useContadorSolicitacoes();
   const tipos = useTipos();
   const calendario = useRef(null);
   const [params, setParams] = useSearchParams();
@@ -145,8 +144,10 @@ export default function Agenda() {
           <h1>Agenda</h1>
           <p className="texto-suave">
             {usuario
-              ? 'Clique num dia para reservar ou numa reserva para ver detalhes.'
-              : 'Reservas de todos os ambientes. Entre para reservar.'}
+              ? ehAdmin
+                ? 'Clique num dia para reservar ou numa reserva para ver detalhes e decidir solicitações.'
+                : 'Clique num dia para solicitar uma reserva ou numa reserva para ver detalhes.'
+              : 'Reservas e solicitações de todos os ambientes. Entre para solicitar.'}
           </p>
         </div>
         <div className="agenda-acoes">
@@ -163,22 +164,30 @@ export default function Agenda() {
           </div>
           {usuario && (
             <button type="button" className="botao" onClick={() => setNovaReserva({ data: hojeIso() })}>
-              Nova reserva
+              {ehAdmin ? 'Nova reserva' : 'Solicitar reserva'}
             </button>
           )}
         </div>
       </div>
 
-      {tiposUsados.length > 0 && (
-        <ul className="legenda-tipos" aria-label="Legenda de cores">
-          {tiposUsados.map((t) => (
-            <li key={t.valor}>
-              <span className="legenda-cor" style={{ background: corDoTipo(t.valor) }} aria-hidden="true" />
-              {t.rotulo}
-            </li>
-          ))}
-        </ul>
-      )}
+      <ul className="legenda-tipos" aria-label="Legenda">
+        {tiposUsados.map((t) => (
+          <li key={t.valor}>
+            <span className="legenda-cor" style={{ background: corDoTipo(t.valor) }} aria-hidden="true" />
+            {t.rotulo}
+          </li>
+        ))}
+        <li className="legenda-separador">
+          <span className="legenda-amostra legenda-aprovada" aria-hidden="true" />
+          Aprovada
+        </li>
+        <li>
+          <span className="legenda-amostra legenda-pendente" aria-hidden="true">
+            ⏳
+          </span>
+          Aguardando aprovação (listrado, borda tracejada)
+        </li>
+      </ul>
 
       <ErroApiAlerta erro={erro} titulo="Não foi possível carregar as reservas" />
 
@@ -203,6 +212,7 @@ export default function Agenda() {
             events={buscarEventos}
             eventContent={(arg) => <ConteudoEvento event={arg.event} view={arg.view} />}
             eventClick={(info) => setDetalhe(info.event.extendedProps.reserva)}
+            eventDidMount={(info) => info.el.setAttribute('title', info.event.title)}
             dateClick={aoClicarDia}
             loading={setCarregando}
             slotMinTime={grade.slotMinTime}
@@ -233,6 +243,10 @@ export default function Agenda() {
         aoFechar={() => setDetalhe(null)}
         aoCancelar={(r) => setCancelando({ reserva: r, modo: 'uma' })}
         aoCancelarGrupo={(r) => setCancelando({ reserva: r, modo: 'grupo' })}
+        aoDecidir={(r) => {
+          if (r) setDetalhe(r);
+          atualizarAgenda();
+        }}
       />
 
       <DialogoCancelar
@@ -242,6 +256,7 @@ export default function Agenda() {
         aoConcluir={() => {
           setDetalhe(null);
           atualizarAgenda();
+          atualizarContador();
         }}
       />
     </section>

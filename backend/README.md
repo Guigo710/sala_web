@@ -16,7 +16,8 @@ backend/
 ├── requirements-dev.txt      # -r requirements.txt + pytest/httpx (testes, CI)
 ├── alembic.ini
 ├── alembic/
-│   └── versions/             # 0001 esquema inicial (btree_gist), 0002 token_versao, 0003 fotos no banco
+│   └── versions/             # 0001 esquema inicial (btree_gist), 0002 token_versao, 0003 fotos no banco,
+│                             # 0004 aprovação de reservas
 ├── app/
 │   ├── main.py               # cria o app, CORS (origens no log), middlewares, handlers de erro, /saude, routers
 │   ├── core/
@@ -77,6 +78,12 @@ A suíte completa é do Sentinela; os testes de fumaça e os dos tickets do Forg
 
 ## Notas de implementação
 
+- **Aprovação de reservas (ADR-0011, rodada 6)**: a migration `0004_aprovacao_reservas` converte `ativa` em
+  `aprovada` e cria `pendente`/`recusada`/`expirada`; a restrição de exclusão vale para `pendente` e `aprovada`.
+  O **status efetivo** (pendente cujo início já chegou = `expirada`) é definido só em
+  `app/services/status_reserva.py` (Python e SQL); as rotas `GET` nunca escrevem, e `expirada` só é gravada quando
+  a linha atrapalha uma escrita (criação sobreposta, decisão ou cancelamento). Ordem das travas: trava da sala
+  (criar e aprovar) → linhas por `id`. Decisões e fila do admin em `app/services/aprovacao.py`.
 - **Seed (ADR-0006)** roda a cada start do container e nunca atualiza nem apaga linhas:
   - admin inicial: criado a partir de `ADMIN_RM`/`ADMIN_SENHA`/`ADMIN_NOME` se esse RM não existir; uma conta
     existente nunca é alterada. Se o admin com `ADMIN_RM` for excluído, o próximo start o recria (recuperação de

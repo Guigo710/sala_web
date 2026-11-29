@@ -1,19 +1,45 @@
-"""Reservas: criação avulsa, conflitos (service + constraint), consultas e cancelamento (RN03–RN08)."""
+"""Reservas: criação avulsa, conflitos (service + constraint), consultas e cancelamento (RN03–RN08, RN10, RN11)."""
 
 import calendar
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, datetime, time
+from typing import NoReturn
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, contains_eager
 
-from app.core.erros import ErroApi, nao_encontrado, nome_constraint, sem_permissao, sqlstate
+from app.core.erros import (
+    ErroApi,
+    nao_encontrado,
+    nome_constraint,
+    reserva_ja_cancelada,
+    sem_permissao,
+    solicitacao_expirada,
+    solicitacao_recusada,
+    sqlstate,
+)
 from app.core.tempo import agora, agora_tz, momento
-from app.models import GrupoRecorrencia, HorarioAula, Professor, Reserva, Sala
+from app.models import STATUS_OCUPAM, GrupoRecorrencia, HorarioAula, Professor, Reserva, Sala
 from app.services import apresentacao
+from app.services.status_reserva import (
+    APROVADA,
+    CANCELADA,
+    EXPIRADA,
+    PADRAO_AGENDA,
+    PADRAO_MINHAS,
+    PENDENTE,
+    RECUSADA,
+    ainda_nao_comecou_sql,
+    expirar_vencidas,
+    filtro_status,
+    ocupa_horario,
+    ocupa_horario_sql,
+    status_efetivo,
+    vencida,
+)
 from app.services.aulas import validar_bloco
 from app.services.comum import obter_ou_404
 
@@ -24,7 +50,10 @@ CLASSE_TRAVA_SALA = 0x5A1A
 
 
 def travar_sala(db: Session, sala_id: int) -> None:
-    """Uma criação de reserva por vez em cada sala, até o fim da transação (commit ou rollback).
+    """Uma criação ou aprovação de reserva por vez em cada sala, até o fim da transação (commit ou rollback).
+
+    Ordem fixa em todo o backend (ADR-0011): esta trava primeiro, depois as linhas por `id` (`FOR UPDATE`).
+    Recusar, cancelar e expirar não pegam a trava (só tiram linhas do predicado da restrição).
 
     Sem isto, INSERTs simultâneos que se sobrepõem podem dar *deadlock* na restrição de exclusão: cada um grava a
     entrada no índice GiST e depois espera a transação do outro ao conferir (SQLSTATE 40P01, que não é
@@ -81,30 +110,62 @@ def preparar_bloco(
     return Bloco(sala=sala, aulas=aulas, inicio=inicio, fim=fim, dono=dono)
 
 
-def buscar_conflitos(db: Session, sala_id: int, datas: Sequence[date], inicio: time, fim: time) -> list[Reserva]:
-    """Reservas ativas da sala que sobrepõem [inicio, fim) em alguma das datas (encostar não conflita)."""
+def _sobrepoe(sala_id: int, datas: Sequence[date], inicio: time, fim: time) -> list:
+    """Mesma sala, alguma das datas e intervalo sobreposto a [inicio, fim) (encostar não conflita)."""
+    return [
+        Reserva.sala_id == sala_id,
+        Reserva.data.in_(list(datas)),
+        Reserva.inicio < fim,
+        Reserva.fim > inicio,
+    ]
+
+
+def _por_data(reservas: Sequence[Reserva]) -> list[Reserva]:
+    return sorted(reservas, key=lambda r: (r.data, r.inicio, r.id))
+
+
+def buscar_conflitos(
+    db: Session, sala_id: int, datas: Sequence[date], inicio: time, fim: time, ref: datetime | None = None
+) -> list[Reserva]:
+    """Reservas da sala que sobrepõem o bloco e **ocupam o horário** pelo status efetivo (só leitura; prévia)."""
     if not datas:
         return []
-    stmt = (
-        select(Reserva)
-        .where(
-            Reserva.sala_id == sala_id,
-            Reserva.status == "ativa",
-            Reserva.data.in_(list(datas)),
-            Reserva.inicio < fim,
-            Reserva.fim > inicio,
-        )
-        .order_by(Reserva.data, Reserva.inicio)
+    ref = ref or agora()
+    stmt = select(Reserva).where(*_sobrepoe(sala_id, datas, inicio, fim), ocupa_horario_sql(ref))
+    return _por_data(list(db.scalars(stmt).unique()))
+
+
+def liberar_vencidas_e_buscar_conflitos(
+    db: Session, sala_id: int, datas: Sequence[date], inicio: time, fim: time, ref: datetime
+) -> list[Reserva]:
+    """Expiração preguiçosa na criação (ADR-0011): chamar **depois** de `travar_sala`.
+
+    Tranca, em ordem de `id`, as linhas que a restrição de exclusão enxerga sobrepondo o pedido
+    (`status IN ('pendente','aprovada')`, o predicado do banco, não o status efetivo); as pendentes vencidas viram
+    `expirada` nesta transação (senão o INSERT daria 23P01) e as demais são o conflito.
+    """
+    if not datas:
+        return []
+    linhas = list(
+        db.scalars(
+            select(Reserva)
+            .where(*_sobrepoe(sala_id, datas, inicio, fim), Reserva.status.in_(STATUS_OCUPAM))
+            .order_by(Reserva.id)
+            .with_for_update(of=Reserva)
+            .execution_options(populate_existing=True)
+        ).unique()
     )
-    return list(db.scalars(stmt).unique())
+    expirar_vencidas(db, linhas, ref)
+    return _por_data([r for r in linhas if ocupa_horario(r, ref)])
 
 
-def erro_conflito(conflitos: Sequence[Reserva]) -> ErroApi:
+def erro_conflito(conflitos: Sequence[Reserva], ref: datetime | None = None) -> ErroApi:
+    ref = ref or agora()
     return ErroApi(
         409,
         "CONFLITO_RESERVA",
         "Sala não disponível neste horário.",
-        conflitos=[apresentacao.conflito(r).model_dump(mode="json") for r in conflitos],
+        conflitos=[apresentacao.conflito(r, ref).model_dump(mode="json") for r in conflitos],
     )
 
 
@@ -113,7 +174,11 @@ def eh_violacao_conflito(erro: IntegrityError) -> bool:
 
 
 def nova_reserva(bloco: Bloco, data: date, usuario: Professor, observacao: str | None) -> Reserva:
-    return Reserva(
+    """Status inicial (§2.4): professor → pendente (solicitação); admin → aprovada, decidida por ele.
+
+    `decidida_em` usa o `now()` do banco, o mesmo instante de `criado_em` (início da transação).
+    """
+    reserva = Reserva(
         sala_id=bloco.sala.id,
         professor_id=bloco.dono.id,
         data=data,
@@ -122,10 +187,15 @@ def nova_reserva(bloco: Bloco, data: date, usuario: Professor, observacao: str |
         horario_inicio_id=bloco.aulas[0].id,
         horario_fim_id=bloco.aulas[-1].id,
         quantidade_aulas=len(bloco.aulas),
-        status="ativa",
+        status=PENDENTE,
         observacao=observacao,
         criado_por_id=usuario.id,
     )
+    if usuario.eh_admin:
+        reserva.status = APROVADA
+        reserva.decidida_em = func.now()
+        reserva.decidida_por_id = usuario.id
+    return reserva
 
 
 def criar_avulsa(
@@ -140,16 +210,17 @@ def criar_avulsa(
     bloco = preparar_bloco(db, usuario, sala_id, data, horario_ids, professor_id)
 
     travar_sala(db, bloco.sala.id)
-    conflitos = buscar_conflitos(db, bloco.sala.id, [data], bloco.inicio, bloco.fim)
+    ref = agora()
+    conflitos = liberar_vencidas_e_buscar_conflitos(db, bloco.sala.id, [data], bloco.inicio, bloco.fim, ref)
     if conflitos:
-        raise erro_conflito(conflitos)
+        raise erro_conflito(conflitos, ref)
 
     reserva = nova_reserva(bloco, data, usuario, observacao)
     db.add(reserva)
     try:
         db.commit()
     except IntegrityError as e:
-        # Corrida: outra requisição gravou entre a checagem e o INSERT; o banco barrou (ADR-0003).
+        # Garantia final: outra escrita (fora da trava, ex.: direto no banco) ocupou o horário (ADR-0003).
         db.rollback()
         if eh_violacao_conflito(e):
             raise erro_conflito(buscar_conflitos(db, sala_id, [data], bloco.inicio, bloco.fim)) from None
@@ -196,11 +267,12 @@ def agenda(
     ate: date | None,
     sala_ids: Sequence[int] | None,
     professor_id: int | None,
-    status: str,
+    status: Sequence[str] | None,
+    ref: datetime,
 ) -> list[Reserva]:
-    """`GET /reservas`: resolve o período (§4.10) e lista."""
+    """`GET /reservas`: resolve o período (§4.10) e lista. `ref`: o mesmo "agora" da resposta."""
     inicio, fim = resolver_intervalo(mes, data, de, ate)
-    return listar_agenda(db, inicio, fim, sala_ids, professor_id, status)
+    return listar_agenda(db, inicio, fim, sala_ids, professor_id, status or PADRAO_AGENDA, ref)
 
 
 def _ordenado_por_sala(stmt):  # noqa: ANN001, ANN202
@@ -213,27 +285,27 @@ def listar_agenda(
     ate: date,
     sala_ids: Sequence[int] | None,
     professor_id: int | None,
-    status: str,
+    status: Sequence[str],
+    ref: datetime,
 ) -> list[Reserva]:
-    stmt = _ordenado_por_sala(select(Reserva)).where(Reserva.data >= de, Reserva.data <= ate)
+    stmt = _ordenado_por_sala(select(Reserva)).where(
+        Reserva.data >= de, Reserva.data <= ate, filtro_status(status, ref)
+    )
     if sala_ids:
         stmt = stmt.where(Reserva.sala_id.in_(list(sala_ids)))
     if professor_id is not None:
         stmt = stmt.where(Reserva.professor_id == professor_id)
-    if status != "todas":
-        stmt = stmt.where(Reserva.status == status)
     stmt = stmt.order_by(Reserva.data, Reserva.inicio, Sala.nome, Reserva.id)
     return list(db.scalars(stmt).unique())
 
 
-def listar_minhas(db: Session, usuario: Professor, periodo: str, status: str) -> list[Reserva]:
-    ref = agora()
+def listar_minhas(
+    db: Session, usuario: Professor, periodo: str, status: Sequence[str] | None, ref: datetime
+) -> list[Reserva]:
     hoje, hora = ref.date(), ref.time()
     nao_terminou = or_(Reserva.data > hoje, and_(Reserva.data == hoje, Reserva.fim > hora))
 
-    stmt = select(Reserva).where(Reserva.professor_id == usuario.id)
-    if status != "todas":
-        stmt = stmt.where(Reserva.status == status)
+    stmt = select(Reserva).where(Reserva.professor_id == usuario.id, filtro_status(status or PADRAO_MINHAS, ref))
     if periodo == "futuras":
         stmt = stmt.where(nao_terminou).order_by(Reserva.data, Reserva.inicio, Reserva.id)
     else:
@@ -277,24 +349,47 @@ def grupo_com_reservas(db: Session, grupo_id: int, usuario: Professor) -> tuple[
 
 
 # ---------------------------------------------------------------- cancelamento (RN07)
+def trancar(db: Session, reserva_id: int) -> Reserva:
+    """A linha com `FOR UPDATE` (dados recarregados depois da espera), ou 404."""
+    reserva = db.scalars(
+        select(Reserva)
+        .where(Reserva.id == reserva_id)
+        .with_for_update(of=Reserva)
+        .execution_options(populate_existing=True)
+    ).unique().first()
+    if reserva is None:
+        raise nao_encontrado("Reserva não encontrada.")
+    return reserva
+
+
+def expirar_e_falhar(db: Session, reserva: Reserva, ref: datetime) -> NoReturn:
+    """Pendente vencida numa escrita: grava `expirada`, faz commit e responde `409 SOLICITACAO_EXPIRADA` (§2.4)."""
+    if expirar_vencidas(db, [reserva], ref):
+        db.commit()
+    raise solicitacao_expirada()
+
+
 def _marcar_cancelada(r: Reserva, usuario: Professor, motivo: str | None) -> None:
-    r.status = "cancelada"
+    r.status = CANCELADA
     r.cancelada_em = agora_tz()
     r.cancelada_por_id = usuario.id
     r.motivo_cancelamento = motivo
 
 
 def cancelar(db: Session, reserva_id: int, usuario: Professor, motivo: str | None) -> Reserva:
-    reserva = db.scalars(
-        select(Reserva).where(Reserva.id == reserva_id).with_for_update(of=Reserva)
-    ).unique().first()
-    if reserva is None:
-        raise nao_encontrado("Reserva não encontrada.")
+    """Cancela pendente ou aprovada (§4.10). Só a trava da linha (cancelar tira a linha do predicado)."""
+    reserva = trancar(db, reserva_id)
     if not usuario.eh_admin and reserva.professor_id != usuario.id:
         raise sem_permissao("Você só pode cancelar as suas reservas.")
-    if reserva.status == "cancelada":
-        raise ErroApi(409, "RESERVA_JA_CANCELADA", "Esta reserva já foi cancelada.")
-    if not usuario.eh_admin and agora() >= momento(reserva.data, reserva.inicio):
+    ref = agora()
+    efetivo = status_efetivo(reserva, ref)
+    if efetivo == EXPIRADA:
+        expirar_e_falhar(db, reserva, ref)
+    if efetivo == RECUSADA:
+        raise solicitacao_recusada()
+    if efetivo == CANCELADA:
+        raise reserva_ja_cancelada()
+    if efetivo == APROVADA and not usuario.eh_admin and vencida(reserva, ref):
         raise ErroApi(422, "RESERVA_JA_INICIADA", "A aula já começou; não é mais possível cancelar.")
 
     _marcar_cancelada(reserva, usuario, motivo)
@@ -304,18 +399,24 @@ def cancelar(db: Session, reserva_id: int, usuario: Professor, motivo: str | Non
 
 
 def cancelar_grupo(db: Session, grupo_id: int, usuario: Professor, motivo: str | None) -> list[int]:
+    """Ocorrências pendentes ou aprovadas (efetivo) que ainda não começaram, trancadas por `id`."""
     obter_grupo(db, grupo_id, usuario)
     ref = agora()
-    candidatas = db.scalars(
-        select(Reserva)
-        .where(Reserva.grupo_recorrencia_id == grupo_id, Reserva.status == "ativa")
-        .order_by(Reserva.data, Reserva.inicio)
-        .with_for_update(of=Reserva)
-    ).unique()
-    ids: list[int] = []
-    for r in candidatas:
-        if momento(r.data, r.inicio) > ref:
-            _marcar_cancelada(r, usuario, motivo)
-            ids.append(r.id)
+    candidatas = list(
+        db.scalars(
+            select(Reserva)
+            .where(
+                Reserva.grupo_recorrencia_id == grupo_id,
+                ocupa_horario_sql(ref),
+                ainda_nao_comecou_sql(ref),
+            )
+            .order_by(Reserva.id)
+            .with_for_update(of=Reserva)
+            .execution_options(populate_existing=True)
+        ).unique()
+    )
+    canceladas = _por_data(candidatas)
+    for r in canceladas:
+        _marcar_cancelada(r, usuario, motivo)
     db.commit()
-    return ids
+    return [r.id for r in canceladas]

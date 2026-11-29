@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -19,10 +20,15 @@ class Reserva(Modelo):
     observacao: str | None
     grupo_recorrencia_id: int | None
     criado_em: DataHora
+    criado_por: PessoaResumo
+    decidida_em: DataHora | None
+    decidida_por: PessoaResumo | None
+    motivo_recusa: str | None
     cancelada_em: DataHora | None
     cancelada_por: PessoaResumo | None
     motivo_cancelamento: str | None
     pode_cancelar: bool
+    pode_decidir: bool
 
 
 class Conflito(BaseModel):
@@ -32,6 +38,7 @@ class Conflito(BaseModel):
     reserva_id: int
     sala_id: int
     professor: PessoaResumo
+    status: str
 
 
 class ReservaEntrada(BaseModel):
@@ -84,6 +91,8 @@ class GrupoRecorrencia(BaseModel):
     criado_em: DataHora
     total_ocorrencias: int
     ocorrencias_ativas: int
+    ocorrencias_pendentes: int
+    ocorrencias_aprovadas: int
 
 
 class GrupoComReservas(BaseModel):
@@ -106,6 +115,7 @@ class ReservaNaAula(BaseModel):
     professor: PessoaResumo
     inicio: Hora
     fim: Hora
+    status: str
 
 
 class AulaDisponibilidade(BaseModel):
@@ -122,3 +132,43 @@ class Disponibilidade(BaseModel):
     aulas: list[AulaDisponibilidade]
 
 
+# ---------------------------------------------------------------- aprovação (§4.11, contrato 1.5)
+class RecusarEntrada(BaseModel):
+    motivo: texto_opcional(200) = None
+
+
+class AprovarGrupoEntrada(BaseModel):
+    recusar_ids: list[int] | None = None
+    motivo: texto_opcional(200) = None
+
+
+class DecisaoGrupo(BaseModel):
+    grupo: GrupoRecorrencia
+    reservas: list[Reserva]
+    aprovadas_ids: list[int]
+    recusadas_ids: list[int]
+
+
+class Solicitacao(BaseModel):
+    tipo: Literal["avulsa", "recorrente"]
+    reserva_id: int | None
+    grupo_recorrencia_id: int | None
+    sala: SalaRef
+    professor: PessoaResumo
+    criado_por: PessoaResumo
+    criado_em: DataHora
+    dia_semana: int
+    inicio: Hora
+    fim: Hora
+    observacao: str | None
+    primeira_data: date
+    ultima_data: date
+    pendentes: int
+    expira_em: DataHora
+    reservas: list[Reserva]
+
+
+class ContagemSolicitacoes(BaseModel):
+    solicitacoes: int
+    reservas: int
+    proxima_expiracao: DataHora | None

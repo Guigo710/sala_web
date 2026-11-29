@@ -265,7 +265,11 @@ Marque cada item:
 - [ ] No Render: **Manual Deploy** → **Restart service** (ou **Deploy latest commit**). Depois que voltar a **Live**,
       a foto **continua aparecendo** (prova de que está guardada no banco, não no disco do Render).
 - [ ] Abrir o site direto num endereço interno, como `https://SEU-SITE.vercel.app/agenda`, funciona (não dá 404).
-- [ ] Uma reserva de teste é criada e cancelada pelo admin.
+- [ ] Uma reserva de teste é criada pelo admin (entra direto como **Aprovada**) e depois cancelada.
+- [ ] Aprovação: crie uma conta de professor de teste (**Admin** → **Professores**), saia, entre com ela e peça
+      uma reserva: ela aparece como **Aguardando aprovação**. Saia, entre como admin: o menu **Admin** mostra o
+      número de pendentes e **Admin** → **Solicitações** mostra o pedido. Recuse-o (o horário fica livre de novo) e
+      depois desative a conta de teste.
 - [ ] Cabeçalhos de segurança do site: no Chrome ou Edge, abra o site, aperte **F12** → aba **Network** (Rede) →
       recarregue a página (F5) → clique na primeira linha (o endereço do site) → **Headers** (Cabeçalhos) →
       **Response Headers**: deve haver `content-security-policy` (com `frame-ancestors 'none'`),
@@ -274,7 +278,7 @@ Marque cada item:
 - [ ] Uma implantação de **prévia** (de um branch que não é o `main`) abre, mas mostra erro de conexão com o
       servidor: é o esperado (seção 8).
 
-Problemas? Veja a próxima seção ou abra um ticket para o grupo.
+Problemas? Veja a seção 10 (**Problemas comuns**) ou abra um ticket para o grupo.
 
 ---
 
@@ -285,9 +289,9 @@ Não há nada a fazer nos painéis no dia a dia:
 1. O grupo trabalha num branch e abre um pull request no GitHub.
 2. **Merge no `main` publica sozinho**: o Vercel remonta o site e o Render remonta a API (o Render normalmente só
    refaz a API quando algo dentro de `backend/` mudou). Mudanças no banco (migrations) são aplicadas
-   automaticamente quando a API sobe.
+   automaticamente quando a API sobe; nessas versões, siga a ordem da **seção 9**.
 3. Acompanhe: no Vercel, aba **Deployments**; no Render, aba **Events**/**Logs**. Se a versão nova da API falhar, o
-   Render mantém a anterior no ar.
+   Render mantém a anterior no ar (numa versão com mudança no banco isso não basta: veja a seção 9).
 
 ### Implantações de prévia (branches que não são o `main`)
 - Para cada branch ou pull request, o Vercel cria um endereço de **prévia** (aparece como comentário no pull request).
@@ -300,7 +304,77 @@ Não há nada a fazer nos painéis no dia a dia:
 
 ---
 
-## 9. Problemas comuns
+## 9. Atualizar para uma versão com mudança no banco
+
+Algumas versões mudam o **formato do banco** (o grupo chama isso de *migration*). Nessas, a ordem das publicações
+importa. Como saber se é uma delas: o grupo avisa no pull request, e na aba **Files changed** do pull request
+aparece um arquivo novo dentro de `backend/alembic/versions/`. A primeira desse tipo depois da publicação é a das
+**reservas com aprovação do admin** (migration `0004`, veja a nota no fim desta seção).
+
+### Antes de começar
+- Escolha um horário de pouco uso (noite ou fim de semana) e avise os professores. Reserve uns 15 minutos.
+- Durante a atualização, ninguém deve reservar, aprovar nem cancelar nada.
+
+### A ordem (obrigatória)
+1. **Aceite o pull request**: no GitHub, abra o pull request → **Merge pull request** → **Confirm merge**
+   (ou faça o merge no `main` do jeito que o grupo combinou). Isso dispara as duas publicações sozinhas.
+2. **Espere o Render publicar a API.** Ele monta a versão nova e, ao ligá-la, aplica a mudança no banco.
+   - Render → serviço `sala-web-api` → **Events**: aparece um deploy novo. Espere ele chegar a **Deploy live**
+     (costuma levar de 3 a 10 minutos).
+   - Na aba **Logs**, durante esse deploy, aparece uma linha com `Running upgrade` (é a mudança no banco sendo
+     aplicada), e depois `CORS liberado para:` com o endereço do site.
+   - Quando estiver **Deploy live**, abra `https://SUA-API.onrender.com/saude`: deve mostrar `{"status":"ok"}`.
+   - Enquanto o Render trabalha, o site continua no ar com a versão antiga. Só nos instantes finais (entre a
+     mudança no banco e o **Deploy live**, em geral menos de 1 minuto) a agenda pode aparecer vazia e uma reserva
+     pode dar erro. Nada se perde; passa sozinho quando o deploy fica **Live**.
+   - Se aparecer **Deploy failed** em **Events**: não aperte nada no Render (principalmente **Rollback**). Copie
+     as linhas vermelhas do fim dos **Logs** e chame o grupo. Veja também a nota sobre a migration 0004, abaixo.
+3. **Só então confira o Vercel.** Ele começa a publicar o site junto com o merge, sozinho; não precisa clicar em
+   nada. Vercel → projeto → **Deployments**: a implantação do merge (marcada **Production**) deve estar **Ready**.
+   Com o Render já **Live** e o Vercel **Ready**, abra o site e **recarregue a página (F5)**. Quem estava com o site
+   aberto desde antes da atualização também precisa recarregar: até lá, vê telas e textos da versão antiga.
+
+**Se o Vercel terminar antes do Render** (é comum: o site fica pronto em 1 ou 2 minutos, a API demora mais), por
+alguns minutos o site novo conversa com a API antiga. Nessa janela curta é normal ver:
+- a situação das reservas escrita **ativa**, em vez de **Aprovada**;
+- **Admin → Solicitações** com mensagem de erro, e o número de pendentes sumido do menu **Admin**;
+- o filtro **Situação** de **Minhas reservas** dando erro;
+- um pedido feito por professor nesse intervalo entrando direto como reserva, sem passar pela aprovação (a API
+  antiga não conhece aprovação); depois da atualização ele aparece como **Aprovada**.
+
+Não é defeito e não precisa consertar nada: espere o Render ficar **Live** (passo 2) e recarregue a página (F5).
+Se nesse meio-tempo algum professor pediu uma reserva que não devia, cancele-a depois pelo admin.
+
+### Conferência rápida depois
+- [ ] `/saude` mostra `{"status":"ok"}` e o deploy do Render está **Live**; o do Vercel, **Ready**.
+- [ ] Depois do F5, a agenda mostra as reservas de antes.
+- [ ] Com a migration 0004: as reservas antigas aparecem como **Aprovada**, e o menu **Admin** tem **Solicitações**.
+
+### Nota sobre a migration 0004 (reservas com aprovação)
+- **O que ela faz:** todas as reservas que já existem viram **Aprovadas** (ninguém precisa aprová-las de novo). As
+  canceladas continuam canceladas. Daí em diante, só os pedidos novos dos professores esperam a aprovação do admin;
+  as reservas feitas pelo admin já entram aprovadas.
+- **Desfazer (o grupo chama de *downgrade*) perde informação.** Os pedidos que estavam aguardando aprovação viram
+  reservas confirmadas (o horário fica reservado sem ninguém ter aprovado); as recusadas e as expiradas viram
+  canceladas (o motivo da recusa vira o motivo do cancelamento); o registro de quem aprovou e quando some.
+  **Use só em emergência**: quando a versão nova não funciona de jeito nenhum e o grupo não consegue mandar uma
+  correção logo. O normal é corrigir para a frente, com um pull request novo.
+- **Não use o botão Rollback do Render sozinho.** A API antiga não entende o banco novo: a agenda aparece vazia e
+  as reservas dão erro. Também não reverta o pull request no GitHub antes do downgrade: a API antiga nem sobe
+  (nos **Logs**, `Can't locate revision`).
+- **Em emergência, a ordem é:** (1) alguém do grupo faz o downgrade no banco do Neon; (2) só depois, no GitHub, o
+  pull request da atualização → **Revert** → aceite o pull request de reversão que o GitHub cria; o Render e o
+  Vercel publicam a versão antiga sozinhos; (3) confira `/saude` e recarregue o site.
+  Para o downgrade, você passa a **informação A** para essa pessoa por um canal seguro (não em grupo de mensagens),
+  e depois troca a senha do banco (seção 12). Comando, para quem tem o projeto e o Docker no computador, ainda na
+  versão nova do código:
+  ```
+  docker compose run --rm --no-deps -e DATABASE_URL="informação A" backend alembic downgrade 0003
+  ```
+
+---
+
+## 10. Problemas comuns
 
 | O que aparece | Causa provável | O que fazer |
 |---|---|---|
@@ -322,7 +396,7 @@ Onde olhar: Render → serviço → **Logs**; Vercel → projeto → **Deploymen
 
 ---
 
-## 10. Limites dos planos grátis (confira sempre nas páginas oficiais)
+## 11. Limites dos planos grátis (confira sempre nas páginas oficiais)
 
 Valores aproximados de novembro de 2026; **podem mudar** sem aviso. Fontes: as páginas de preços citadas no início.
 
@@ -337,7 +411,7 @@ Acompanhe em Neon → projeto → **Monitoring**/**Usage**.
 
 ---
 
-## 11. Se um segredo vazar
+## 12. Se um segredo vazar
 
 Vazou = apareceu num print, num commit, numa conversa, num arquivo compartilhado.
 
@@ -351,7 +425,7 @@ Se o vazamento foi num commit, apagar o commit **não basta** (o histórico guar
 
 ---
 
-## 12. E o Docker Compose local?
+## 13. E o Docker Compose local?
 
 Continua igual para o grupo: `docker compose up --build` na raiz do repositório, com o `.env` local
 (veja `README.md` e `backend/README.md`). As fotos também ficam no banco local. Quem já tinha fotos na versão

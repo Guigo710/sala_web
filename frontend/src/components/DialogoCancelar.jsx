@@ -2,12 +2,20 @@ import { useEffect, useState } from 'react';
 import { cancelarGrupoRecorrencia, cancelarReserva, obterGrupoRecorrencia } from '../api/reservas';
 import { formatarDataLonga, jaPassou } from '../utils/datas';
 import { plural } from '../utils/formatacao';
+import { ocupaHorario } from '../utils/statusReserva';
 import ErroApiAlerta from './ErroApiAlerta';
 import Modal from './Modal';
 import { useAvisos } from './avisos';
 
 const MAX_MOTIVO = 200;
-const ERROS_QUE_ATUALIZAM = ['RESERVA_JA_INICIADA', 'RESERVA_JA_CANCELADA', 'NAO_ENCONTRADO'];
+/** Erros em que a reserva mudou no servidor: mostra o `detail` e atualiza a lista. */
+const ERROS_QUE_ATUALIZAM = [
+  'RESERVA_JA_INICIADA',
+  'RESERVA_JA_CANCELADA',
+  'SOLICITACAO_EXPIRADA',
+  'SOLICITACAO_RECUSADA',
+  'NAO_ENCONTRADO',
+];
 
 function Conteudo({ reserva, modo, aoFechar, aoConcluir }) {
   const { avisar } = useAvisos();
@@ -16,6 +24,7 @@ function Conteudo({ reserva, modo, aoFechar, aoConcluir }) {
   const [enviando, setEnviando] = useState(false);
   const [aCancelar, setACancelar] = useState(null);
   const grupoId = reserva.grupo_recorrencia_id;
+  const solicitacao = reserva.status === 'pendente';
 
   useEffect(() => {
     if (modo !== 'grupo') return undefined;
@@ -23,7 +32,8 @@ function Conteudo({ reserva, modo, aoFechar, aoConcluir }) {
     obterGrupoRecorrencia(grupoId).then(
       ({ reservas }) =>
         ativo &&
-        setACancelar(reservas.filter((r) => r.status === 'ativa' && !jaPassou(r.data, r.inicio)).length),
+        // Estimativa (§1.7): pendentes e aprovadas que ainda não começaram. Vale a `canceladas` da resposta.
+        setACancelar(reservas.filter((r) => ocupaHorario(r.status) && !jaPassou(r.data, r.inicio)).length),
       () => ativo && setACancelar(null),
     );
     return () => {
@@ -41,13 +51,13 @@ function Conteudo({ reserva, modo, aoFechar, aoConcluir }) {
         avisar(
           r.canceladas > 0
             ? `${plural(r.canceladas, 'reserva cancelada', 'reservas canceladas')} nesta recorrência.`
-            : 'Nenhuma reserva futura ativa para cancelar nesta recorrência.',
+            : 'Nada a cancelar nesta recorrência: não há datas futuras aguardando aprovação ou aprovadas.',
           r.canceladas > 0 ? 'sucesso' : 'info',
         );
         aoConcluir?.(r);
       } else {
         const r = await cancelarReserva(reserva.id, m);
-        avisar('Reserva cancelada.');
+        avisar(solicitacao ? 'Solicitação cancelada. O horário foi liberado.' : 'Reserva cancelada.');
         aoConcluir?.(r);
       }
       aoFechar();
@@ -65,8 +75,13 @@ function Conteudo({ reserva, modo, aoFechar, aoConcluir }) {
           <p>
             Cancelar <strong>todas as próximas ocorrências</strong> desta reserva semanal em{' '}
             <strong>{reserva.sala.nome}</strong> ({reserva.inicio}–{reserva.fim})?
-            {aCancelar !== null && <> Serão canceladas {plural(aCancelar, 'reserva', 'reservas')}.</>} As
-            ocorrências que já passaram ficam no histórico.
+            {aCancelar !== null && <> Serão canceladas {plural(aCancelar, 'reserva', 'reservas')}.</>} Isso vale
+            para as datas aguardando aprovação e para as aprovadas. As ocorrências que já passaram ficam no histórico.
+          </p>
+        ) : solicitacao ? (
+          <p>
+            Cancelar a solicitação de <strong>{reserva.sala.nome}</strong> em {formatarDataLonga(reserva.data)},{' '}
+            {reserva.inicio}–{reserva.fim}? O horário será liberado para outras reservas.
           </p>
         ) : (
           <p>
@@ -95,7 +110,13 @@ function Conteudo({ reserva, modo, aoFechar, aoConcluir }) {
           Voltar
         </button>
         <button type="button" className="botao botao-perigo" onClick={confirmar} disabled={enviando}>
-          {enviando ? 'Cancelando…' : modo === 'grupo' ? 'Cancelar todas as próximas' : 'Cancelar reserva'}
+          {enviando
+            ? 'Cancelando…'
+            : modo === 'grupo'
+              ? 'Cancelar todas as próximas'
+              : solicitacao
+                ? 'Cancelar solicitação'
+                : 'Cancelar reserva'}
         </button>
       </footer>
     </>
@@ -110,7 +131,9 @@ export default function DialogoCancelar({ reserva, modo = 'uma', aoFechar, aoCon
   return (
     <Modal
       aberto={Boolean(reserva)}
-      titulo={modo === 'grupo' ? 'Cancelar recorrência' : 'Cancelar reserva'}
+      titulo={
+        modo === 'grupo' ? 'Cancelar recorrência' : reserva?.status === 'pendente' ? 'Cancelar solicitação' : 'Cancelar reserva'
+      }
       aoFechar={aoFechar}
       tamanho="pequeno"
     >

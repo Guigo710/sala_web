@@ -41,6 +41,31 @@ def erro_validacao(campo: str, mensagem: str, detail: str | None = None) -> Erro
     )
 
 
+# Reservas e solicitações (contrato 1.5 §4.10, §4.11, §6)
+def reserva_ja_cancelada() -> ErroApi:
+    return ErroApi(409, "RESERVA_JA_CANCELADA", "Esta reserva já foi cancelada.")
+
+
+def solicitacao_expirada() -> ErroApi:
+    return ErroApi(
+        409,
+        "SOLICITACAO_EXPIRADA",
+        "O horário desta solicitação já começou; ela expirou e o horário foi liberado.",
+    )
+
+
+def solicitacao_recusada() -> ErroApi:
+    return ErroApi(409, "SOLICITACAO_RECUSADA", "Esta solicitação já foi recusada pelo administrador.")
+
+
+def solicitacao_ja_aprovada() -> ErroApi:
+    return ErroApi(
+        409,
+        "SOLICITACAO_JA_APROVADA",
+        "Esta reserva já foi aprovada. Para desfazer a aprovação, cancele a reserva.",
+    )
+
+
 def nome_constraint(erro: IntegrityError) -> str | None:
     diag = getattr(erro.orig, "diag", None)
     return getattr(diag, "constraint_name", None)

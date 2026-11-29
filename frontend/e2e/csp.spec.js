@@ -115,6 +115,14 @@ test('o app roda sob a CSP (nginx ou Vercel) sem violações (login, agenda, det
   await page.goto('/admin/professores');
   await page.waitForLoadState('networkidle');
 
+  // Rodada 6: fila de aprovação e "Minhas reservas" (etiquetas de status) também sob a CSP.
+  await page.goto('/admin/solicitacoes');
+  await expect(page.getByRole('heading', { name: 'Solicitações', level: 2 })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  await page.goto('/minhas-reservas');
+  await expect(page.getByRole('heading', { name: 'Minhas reservas' })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+
   expect(violacoes).toEqual([]);
 });
 

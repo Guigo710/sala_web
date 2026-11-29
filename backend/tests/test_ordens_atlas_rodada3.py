@@ -152,4 +152,4 @@ def test_confirmar_recorrencia_numero_fixo_de_selects(
         assert criado == lido
         for x in criado["reservas"]:
             assert x["criado_em"] and x["sala"]["id"] and x["professor"]["nome"] == "Professor Um"
-            assert x["status"] == "ativa" and x["pode_cancelar"] is True
+            assert x["status"] == "pendente" and x["pode_cancelar"] is True

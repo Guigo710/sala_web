@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { useAuth } from '../auth/contexto';
+import BadgeSolicitacoes from './BadgeSolicitacoes';
 
 export default function Cabecalho() {
   const { usuario, ehAdmin, sair } = useAuth();
@@ -71,6 +72,7 @@ export default function Cabecalho() {
               <li>
                 <NavLink to="/admin" className={classeLink}>
                   Admin
+                  <BadgeSolicitacoes />
                 </NavLink>
               </li>
             )}

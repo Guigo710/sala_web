@@ -13,7 +13,7 @@ import { corDoTipo } from '../utils/formatacao';
 
 export default function SalaDetalhe() {
   const { id } = useParams();
-  const { usuario } = useAuth();
+  const { usuario, ehAdmin } = useAuth();
   const location = useLocation();
   const [data, setData] = useState(hojeIso());
   const [reservando, setReservando] = useState(false);
@@ -60,11 +60,11 @@ export default function SalaDetalhe() {
         <div className="sala-cabecalho-acoes">
           {usuario ? (
             <button type="button" className="botao" onClick={() => setReservando(true)} disabled={!sala.ativo}>
-              Reservar
+              {ehAdmin ? 'Reservar' : 'Solicitar reserva'}
             </button>
           ) : (
             <Link to="/login" state={{ de: location }} className="botao botao-secundario">
-              Entre para reservar
+              Entre para solicitar
             </Link>
           )}
         </div>
@@ -141,7 +141,7 @@ export default function SalaDetalhe() {
             <DisponibilidadeDia salaId={sala.id} data={data} versao={versao} />
             {usuario && sala.ativo && (
               <button type="button" className="botao botao-bloco" onClick={() => setReservando(true)}>
-                Reservar nesta data
+                {ehAdmin ? 'Reservar nesta data' : 'Solicitar nesta data'}
               </button>
             )}
           </section>

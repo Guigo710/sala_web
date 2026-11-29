@@ -87,8 +87,8 @@ def test_cancelada_nao_bloqueia_e_continua_no_historico(client, relogio, admin, 
     segunda = reservar(client, admin, sala_id, TERCA, manha[:2])
     assert segunda.status_code == 201
     agenda = client.get("/reservas", params={"data": TERCA, "status": "todas"}).json()
-    assert {(r["id"], r["status"]) for r in agenda} == {(primeira["id"], "cancelada"), (segunda.json()["id"], "ativa")}
-    # reativar a cancelada seria uma sobreposição: o banco recusa (constraint parcial só sobre ativas)
+    assert {(r["id"], r["status"]) for r in agenda} == {(primeira["id"], "cancelada"), (segunda.json()["id"], "aprovada")}
+    # reativar a cancelada seria uma sobreposição: o banco recusa (constraint parcial só sobre pendente/aprovada)
 
 
 def test_constraint_do_banco_barra_sobreposicao_sem_passar_pelo_service(db, relogio, sala_id, aulas, admin):
@@ -96,7 +96,7 @@ def test_constraint_do_banco_barra_sobreposicao_sem_passar_pelo_service(db, relo
     admin_id = db.scalar(select(Professor.id).where(Professor.rm == "admin"))
     manha = aulas["manha"]
 
-    def nova(inicio, fim, status="ativa"):
+    def nova(inicio, fim, status="aprovada"):
         extra = {}
         if status == "cancelada":
             from app.core.tempo import agora_tz
@@ -114,12 +114,13 @@ def test_constraint_do_banco_barra_sobreposicao_sem_passar_pelo_service(db, relo
     db.commit()
     db.add(nova(time(8, 0), time(8, 30), status="cancelada"))  # cancelada pode sobrepor
     db.commit()
-    db.add(nova(time(8, 0), time(8, 30)))
-    with pytest.raises(IntegrityError) as erro:
-        db.commit()
-    db.rollback()
-    assert erro.value.orig.sqlstate == "23P01"
-    assert erro.value.orig.diag.constraint_name == "ex_reservas_sem_sobreposicao"
+    for status in ("aprovada", "pendente"):  # as duas ocupam o horário (ADR-0011)
+        db.add(nova(time(8, 0), time(8, 30), status=status))
+        with pytest.raises(IntegrityError) as erro:
+            db.commit()
+        db.rollback()
+        assert erro.value.orig.sqlstate == "23P01"
+        assert erro.value.orig.diag.constraint_name == "ex_reservas_sem_sobreposicao"
 
 
 def test_constraint_vira_409_com_conflitos_quando_o_service_nao_ve(client, relogio, admin, professor, sala_id, aulas, monkeypatch):
@@ -128,18 +129,19 @@ def test_constraint_vira_409_com_conflitos_quando_o_service_nao_ve(client, relog
 
     manha = aulas["manha"]
     existente = reservar(client, professor, sala_id, TERCA, manha[:2]).json()
-    original = servico.buscar_conflitos
+    assert existente["status"] == "pendente"
     chamadas = {"n": 0}
 
-    def cego_na_primeira(*args, **kwargs):
+    def cego(*args, **kwargs):
         chamadas["n"] += 1
-        return [] if chamadas["n"] == 1 else original(*args, **kwargs)
+        return []
 
-    monkeypatch.setattr(servico, "buscar_conflitos", cego_na_primeira)
+    monkeypatch.setattr(servico, "liberar_vencidas_e_buscar_conflitos", cego)
     r = reservar(client, admin, sala_id, TERCA, [manha[1]])
     assert r.status_code == 409, r.text
     assert r.json()["codigo"] == "CONFLITO_RESERVA"
-    assert [c["reserva_id"] for c in r.json()["conflitos"]] == [existente["id"]]
+    assert [(c["reserva_id"], c["status"]) for c in r.json()["conflitos"]] == [(existente["id"], "pendente")]
+    assert chamadas["n"] == 1
 
 
 # ---------------------------------------------------------------- concorrência
@@ -168,7 +170,8 @@ def test_concorrencia_mesmo_bloco_exatamente_um_sucesso(client, novo_professor, 
     assert codigos == [201] + [409] * (n - 1), [r.text for r in respostas]
     assert all(r.json()["codigo"] == "CONFLITO_RESERVA" for r in respostas if r.status_code == 409)
     db.expire_all()
-    assert db.scalar(select(func.count()).select_from(Reserva).where(Reserva.status == "ativa")) == 1
+    assert db.scalar(select(func.count()).select_from(Reserva).where(Reserva.status == "pendente")) == 1
+    assert total_reservas(db) == 1
 
 
 def test_concorrencia_blocos_que_se_sobrepoem_parcialmente(client, admin, sala_id, aulas, db):
@@ -249,7 +252,7 @@ def test_criacao_espera_a_trava_da_sala_e_depois_ve_a_reserva_de_quem_terminou_a
         conexao.execute(
             text(
                 "INSERT INTO reservas (sala_id, professor_id, data, inicio, fim, horario_inicio_id, horario_fim_id,"
-                " quantidade_aulas, status, criado_por_id) VALUES (:s, :p, :d, '08:20', '09:10', :h, :h, 1, 'ativa', :p)"
+                " quantidade_aulas, status, criado_por_id) VALUES (:s, :p, :d, '08:20', '09:10', :h, :h, 1, 'pendente', :p)"
             ),
             {"s": sala_id, "p": prof_id, "d": TERCA, "h": m[1]},
         )
@@ -261,7 +264,7 @@ def test_criacao_espera_a_trava_da_sala_e_depois_ve_a_reserva_de_quem_terminou_a
     r = res["r"]
     assert r.status_code == 409, r.text
     assert r.json()["codigo"] == "CONFLITO_RESERVA"
-    assert [(c["inicio"], c["fim"]) for c in r.json()["conflitos"]] == [("08:20", "09:10")]
+    assert [(c["inicio"], c["fim"], c["status"]) for c in r.json()["conflitos"]] == [("08:20", "09:10", "pendente")]
     assert total_reservas(db) == 1
 
 

@@ -5,6 +5,7 @@ import App from './App';
 import { AuthProvider } from './auth/AuthContext';
 import AvisosProvider from './components/AvisosProvider';
 import AvisoServidor from './components/AvisoServidor';
+import SolicitacoesProvider from './components/SolicitacoesProvider';
 import { acordarApi } from './api/saude';
 import './styles/global.css';
 
@@ -23,10 +24,12 @@ async function iniciar() {
     <StrictMode>
       <BrowserRouter>
         <AuthProvider>
-          <AvisosProvider>
-            <App />
-            <AvisoServidor />
-          </AvisosProvider>
+          <SolicitacoesProvider>
+            <AvisosProvider>
+              <App />
+              <AvisoServidor />
+            </AvisosProvider>
+          </SolicitacoesProvider>
         </AuthProvider>
       </BrowserRouter>
     </StrictMode>,

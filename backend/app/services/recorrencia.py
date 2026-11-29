@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.erros import ErroApi, erro_validacao
+from app.core.tempo import agora
 from app.models import GrupoRecorrencia, Professor, Reserva, Semestre
 from app.schemas import reservas as sr
 from app.schemas.comum import Semestre as SemestreSaida
@@ -17,6 +18,7 @@ from app.services.reservas import (
     buscar_conflitos,
     eh_violacao_conflito,
     erro_conflito,
+    liberar_vencidas_e_buscar_conflitos,
     nova_reserva,
     preparar_bloco,
     reservas_do_grupo,
@@ -53,13 +55,14 @@ def _montar(db: Session, usuario: Professor, entrada: sr.PreviaEntrada) -> tuple
 
 def previa(db: Session, usuario: Professor, entrada: sr.PreviaEntrada) -> sr.PreviaSaida:
     bloco, semestre, serie = _montar(db, usuario, entrada)
+    ref = agora()
     por_data: dict[date, list[Reserva]] = defaultdict(list)
-    for r in buscar_conflitos(db, bloco.sala.id, serie, bloco.inicio, bloco.fim):
+    for r in buscar_conflitos(db, bloco.sala.id, serie, bloco.inicio, bloco.fim, ref):
         por_data[r.data].append(r)
 
     ocorrencias = [
         sr.OcorrenciaPrevia(
-            data=d, livre=not por_data[d], conflitos=[apresentacao.conflito(r) for r in por_data[d]]
+            data=d, livre=not por_data[d], conflitos=[apresentacao.conflito(r, ref) for r in por_data[d]]
         )
         for d in serie
     ]
@@ -98,9 +101,10 @@ def confirmar(
 
     datas = sorted(entrada.datas)
     travar_sala(db, bloco.sala.id)
-    conflitos = buscar_conflitos(db, bloco.sala.id, datas, bloco.inicio, bloco.fim)
+    ref = agora()
+    conflitos = liberar_vencidas_e_buscar_conflitos(db, bloco.sala.id, datas, bloco.inicio, bloco.fim, ref)
     if conflitos:
-        raise erro_conflito(conflitos)
+        raise erro_conflito(conflitos, ref)
 
     grupo = GrupoRecorrencia(
         sala_id=bloco.sala.id,
