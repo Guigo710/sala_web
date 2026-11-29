@@ -1,6 +1,7 @@
 /* Apoio dos testes E2E: chamadas diretas à API (preparação de dados) e datas no fuso da escola. */
 import fs from 'node:fs';
 import path from 'node:path';
+import { expect } from '@playwright/test';
 
 export const API_URL = (process.env.E2E_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 export const ADMIN_RM = process.env.E2E_ADMIN_RM || process.env.ADMIN_RM || 'admin';
@@ -98,3 +99,57 @@ export async function quartaDeSemestre(request) {
   }
   throw new Error('Nenhum semestre cadastrado comporta uma série de 3 semanas: rode o seed.');
 }
+
+/* ------------------------------------------------------------ rodada 6: aprovação (ADR-0011, contrato 1.5 §4.11) */
+export async function entrar(page, rm, senha) {
+  await page.goto('/login');
+  await page.getByLabel('RM').fill(rm);
+  await page.getByLabel('Senha').fill(senha);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+  await expect(page).toHaveURL(/\/agenda$/);
+}
+
+/**
+ * Abre o modal pela agenda: "Solicitar reserva" (professor) ou "Nova reserva" (admin), escolhe sala e data.
+ * `titulo` é o do botão e do diálogo.
+ */
+export async function abrirModalReserva(page, salaId, data, titulo = 'Solicitar reserva') {
+  await page.goto('/agenda');
+  await page.getByRole('button', { name: titulo }).click();
+  const dialogo = page.getByRole('dialog', { name: titulo });
+  await dialogo.getByLabel('Ambiente').selectOption(String(salaId));
+  await dialogo.getByLabel(/^Data/).fill(data);
+  await expect(dialogo.getByText(/Aulas em/)).toBeVisible();
+  return dialogo;
+}
+
+/** Na agenda (mês), avança até achar um evento com o texto; devolve o locator. */
+export async function eventoNaAgenda(page, texto) {
+  const evento = page.locator('.fc-event', { hasText: texto });
+  for (let i = 0; i < 3; i += 1) {
+    await page.locator('.fc-daygrid-body').waitFor();
+    await page.waitForLoadState('networkidle');
+    if (await evento.count()) return evento;
+    await page.locator('.fc-next-button').click();
+  }
+  return evento;
+}
+
+export async function getApi(request, token, caminho, params, esperado = 200) {
+  const r = await request.get(`${API_URL}${caminho}`, { headers: token ? auth(token) : {}, params });
+  return json(r, esperado);
+}
+
+export async function postApi(request, token, caminho, data, esperado = 200) {
+  const r = await request.post(`${API_URL}${caminho}`, { headers: token ? auth(token) : {}, data });
+  return json(r, esperado);
+}
+
+/** Texto cru da resposta (para procurar RM e motivo em qualquer lugar do corpo). */
+export async function textoApi(request, token, caminho, params) {
+  const r = await request.get(`${API_URL}${caminho}`, { headers: token ? auth(token) : {}, params });
+  expect(r.status(), caminho).toBe(200);
+  return r.text();
+}
+
+export const contagemApi = (request, tokenAdmin) => getApi(request, tokenAdmin, '/reservas/solicitacoes/contagem');
