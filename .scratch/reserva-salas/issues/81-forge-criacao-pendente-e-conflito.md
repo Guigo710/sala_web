@@ -1,6 +1,6 @@
 # 81: Criação com status inicial, conflito contra pendentes e expiração preguiçosa
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Forge
 Origem: Atlas
 Prioridade: alta
@@ -31,13 +31,18 @@ Referências: ADR-0011 ("Persistência preguiçosa", "Concorrência"); ADR-0003 
    `status` em cada conflito.
 
 ## Critérios de aceite
-- [ ] Professor `POST /reservas` → `201` com `status: "pendente"`, `decidida_em: null`; admin (com e sem
+- [x] Professor `POST /reservas` → `201` com `status: "pendente"`, `decidida_em: null`; admin (com e sem
       `professor_id`) → `201` com `status: "aprovada"`, `decidida_por` = admin.
-- [ ] Recorrente do professor → todas `pendente`; do admin → todas `aprovada`.
-- [ ] Segundo professor no mesmo bloco de uma pendente → `409 CONFLITO_RESERVA` com `conflitos[0].status == "pendente"`;
+- [x] Recorrente do professor → todas `pendente`; do admin → todas `aprovada`.
+- [x] Segundo professor no mesmo bloco de uma pendente → `409 CONFLITO_RESERVA` com `conflitos[0].status == "pendente"`;
       admin no mesmo bloco → também `409`.
-- [ ] Prévia: data ocupada por pendente aparece `livre: false` com o conflito `status: "pendente"`; pendente vencida não conta.
-- [ ] Caso das 08:00 do item 3 → `201`; a linha antiga fica `expirada` no banco. Sem a expiração (teste que a desliga
+- [x] Prévia: data ocupada por pendente aparece `livre: false` com o conflito `status: "pendente"`; pendente vencida não conta.
+- [x] Caso das 08:00 do item 3 → `201`; a linha antiga fica `expirada` no banco. Sem a expiração (teste que a desliga
       ou confere o SQL) o `INSERT` daria `23P01`.
-- [ ] Disponibilidade: aula com pendente → `livre: false`, `reserva.status: "pendente"`; com pendente vencida → `livre: true`.
-- [ ] Testes de concorrência existentes (`test_concorrencia_*`) continuam verdes com pendentes.
+- [x] Disponibilidade: aula com pendente → `livre: false`, `reserva.status: "pendente"`; com pendente vencida → `livre: true`.
+- [x] Testes de concorrência existentes (`test_concorrencia_*`) continuam verdes com pendentes.
+
+## Comments
+
+### Forge, rodada 6 (2026-11-29)
+`nova_reserva`: professor → `pendente`; admin → `aprovada` com `decidida_por_id` = admin e `decidida_em = now()` do banco (mesmo instante de `criado_em`). Criação avulsa e recorrente: `travar_sala` → `liberar_vencidas_e_buscar_conflitos` (tranca por `id` as linhas do predicado, grava `expirada` nas vencidas, devolve o conflito). Prévia, disponibilidade e `GET /salas?data` usam `ocupa_horario_sql`; `Conflito.status` e `reserva.status` na disponibilidade. Testes: `backend/tests/test_aprovacao_criacao.py` (inclui o caso das 08:00 e a prova de que sem a expiração o INSERT dá 23P01). Suíte backend: 496 passed.

@@ -1,6 +1,6 @@
 # 83: Aprovar e recusar: avulsa, ocorrência e série (com datas recusadas)
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Forge
 Origem: Atlas
 Prioridade: alta
@@ -26,15 +26,20 @@ Referências: contrato 1.5 §4.11 (`POST /reservas/{id}/aprovar|recusar`, `POST 
 7. Garantir a ordem de travas do ADR-0011 (trava da sala → linhas por `id`) em todos os caminhos que pegam as duas.
 
 ## Critérios de aceite
-- [ ] Aprovar pendente → `200 aprovada`; de novo → `409 SOLICITACAO_JA_APROVADA`; recusar aprovada → `409 SOLICITACAO_JA_APROVADA`;
+- [x] Aprovar pendente → `200 aprovada`; de novo → `409 SOLICITACAO_JA_APROVADA`; recusar aprovada → `409 SOLICITACAO_JA_APROVADA`;
       aprovar recusada → `409 SOLICITACAO_RECUSADA`; aprovar cancelada → `409 RESERVA_JA_CANCELADA`.
-- [ ] Aprovar no instante `data + inicio` (relógio controlado) → `409 SOLICITACAO_EXPIRADA` e a linha fica `expirada`.
-- [ ] Recusar com motivo → professor vê o motivo em `GET /reservas/minhas`; o horário fica livre na hora.
-- [ ] Série de 14 pendentes, `recusar_ids` com 2 → 12 `aprovada`, 2 `recusada` com motivo; `aprovadas_ids` e
+- [x] Aprovar no instante `data + inicio` (relógio controlado) → `409 SOLICITACAO_EXPIRADA` e a linha fica `expirada`.
+- [x] Recusar com motivo → professor vê o motivo em `GET /reservas/minhas`; o horário fica livre na hora.
+- [x] Série de 14 pendentes, `recusar_ids` com 2 → 12 `aprovada`, 2 `recusada` com motivo; `aprovadas_ids` e
       `recusadas_ids` corretos; `grupo.ocorrencias_pendentes == 0`.
-- [ ] Série com a 1ª data já vencida → ela vira `expirada` e não aparece nas listas; as outras são decididas.
-- [ ] `recusar_ids` com id de outro grupo → `422 RESERVA_FORA_DO_GRUPO` e nada muda.
-- [ ] Sala desativada depois do pedido → aprovar `422 SALA_INATIVA`; recusar funciona.
-- [ ] Professor em qualquer rota de decisão → `403`; sem token → `401`.
-- [ ] Concorrência: aprovar a série enquanto outro professor tenta criar sobre uma data dela (threads, como os testes
+- [x] Série com a 1ª data já vencida → ela vira `expirada` e não aparece nas listas; as outras são decididas.
+- [x] `recusar_ids` com id de outro grupo → `422 RESERVA_FORA_DO_GRUPO` e nada muda.
+- [x] Sala desativada depois do pedido → aprovar `422 SALA_INATIVA`; recusar funciona.
+- [x] Professor em qualquer rota de decisão → `403`; sem token → `401`.
+- [x] Concorrência: aprovar a série enquanto outro professor tenta criar sobre uma data dela (threads, como os testes
       de concorrência atuais) → sem `500`, sem *deadlock* no log; o professor recebe `409`.
+
+## Comments
+
+### Forge, rodada 6 (2026-11-29)
+`backend/app/services/aprovacao.py`: `aprovar` (trava da sala → linha), `recusar` (só a linha), `aprovar_grupo` com `recusar_ids` (422 VALIDACAO/RESERVA_FORA_DO_GRUPO antes de gravar; sala/conta inativa → 422 sem gravar nada) e `recusar_grupo`; resposta `DecisaoGrupo`. Rotas admin no router. Testes: `backend/tests/test_aprovacao_decisoes.py` (tabela de status, expiração no instante do início, série de 14 com 2 recusadas, trava da sala, concorrência aprovar × criar com conferência de `pg_stat_database.deadlocks`). Lacunas pequenas do contrato no ticket 90. Suíte backend: 496 passed.

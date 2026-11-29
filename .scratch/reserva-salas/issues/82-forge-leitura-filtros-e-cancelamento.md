@@ -1,6 +1,6 @@
 # 82: `Reserva` 1.5, filtros de status, "Minhas reservas" e cancelamento de pendente
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Forge
 Origem: Atlas
 Prioridade: alta
@@ -32,13 +32,18 @@ Referências: contrato 1.5 §2.4, §3.11, §3.13, §4.7 (`DELETE /professores`),
    `SOLICITACAO_JA_APROVADA` (usado no ticket 83), com as mensagens do contrato.
 
 ## Critérios de aceite
-- [ ] `GET /reservas?mes=...` sem `status` lista pendentes e aprovadas e não lista recusadas/expiradas/canceladas;
+- [x] `GET /reservas?mes=...` sem `status` lista pendentes e aprovadas e não lista recusadas/expiradas/canceladas;
       `status=expirada` lista a pendente vencida ainda gravada `pendente`; `status=ativa` = pendente + aprovada.
-- [ ] `GET /reservas/minhas` padrão mostra a recusada com `motivo_recusa`; o mesmo id em `GET /reservas/{id}` sem
+- [x] `GET /reservas/minhas` padrão mostra a recusada com `motivo_recusa`; o mesmo id em `GET /reservas/{id}` sem
       token ou com token de outro professor mostra `motivo_recusa: null`.
-- [ ] `pode_cancelar`/`pode_decidir` por perfil (visitante, dono, outro professor, admin) × status, em teste
+- [x] `pode_cancelar`/`pode_decidir` por perfil (visitante, dono, outro professor, admin) × status, em teste
       parametrizado.
-- [ ] Professor cancela a própria pendente → `200 cancelada` e o horário fica livre (outro professor consegue pedir).
-- [ ] Cancelar pendente vencida → `409 SOLICITACAO_EXPIRADA` e a linha fica `expirada` no banco; recusada → `409 SOLICITACAO_RECUSADA`.
-- [ ] Nenhum `GET` emite `UPDATE` (teste que conta as instruções, ou confere que a linha vencida continua `pendente`
+- [x] Professor cancela a própria pendente → `200 cancelada` e o horário fica livre (outro professor consegue pedir).
+- [x] Cancelar pendente vencida → `409 SOLICITACAO_EXPIRADA` e a linha fica `expirada` no banco; recusada → `409 SOLICITACAO_RECUSADA`.
+- [x] Nenhum `GET` emite `UPDATE` (teste que conta as instruções, ou confere que a linha vencida continua `pendente`
       no banco depois de várias leituras).
+
+## Comments
+
+### Forge, rodada 6 (2026-11-29)
+`Reserva` 1.5 (status efetivo, `criado_por`, `decidida_*`, `motivo_recusa` só dono/admin, `pode_cancelar`/`pode_decidir` com um `agora` por resposta, calculado no router e passado ao service e à apresentação). Filtro `status` repetível com os padrões do contrato. Cancelamento pela tabela do §4.10 (`SOLICITACAO_EXPIRADA` grava `expirada` e faz commit). Cancelar grupo por status efetivo, linhas por `id`. `decidida_por_id` conta na exclusão de professor (pré-checagem e FK). Testes: `backend/tests/test_aprovacao_leitura.py` (inclui o teste que escuta o SQL e confirma que nenhum GET escreve). Suíte backend: 496 passed.

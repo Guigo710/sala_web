@@ -1,6 +1,6 @@
 # 80: Migration `0004_aprovacao_reservas`, modelo e status efetivo
 
-Status: ready-for-agent
+Status: resolved
 Responsável: Forge
 Origem: Atlas
 Prioridade: alta (base de toda a rodada 6)
@@ -44,12 +44,17 @@ Este ticket cria a base (banco, modelo e a regra do status efetivo num lugar só
 5. `backend/README.md`: uma linha sobre o status efetivo e a migration 0004.
 
 ## Critérios de aceite
-- [ ] `alembic upgrade head` num banco com reservas `ativa` e `cancelada` → viram `aprovada` e `cancelada`, com
+- [x] `alembic upgrade head` num banco com reservas `ativa` e `cancelada` → viram `aprovada` e `cancelada`, com
       `decidida_*` nulos; `alembic downgrade -1` volta ao esquema 0003 sem erro (inclusive com linhas `pendente`,
       `recusada` e `expirada` criadas depois do upgrade).
-- [ ] No banco: duas linhas `pendente` sobrepostas na mesma sala → `23P01`; `pendente` + `aprovada` → `23P01`;
+- [x] No banco: duas linhas `pendente` sobrepostas na mesma sala → `23P01`; `pendente` + `aprovada` → `23P01`;
       `recusada`/`expirada`/`cancelada` não bloqueiam. `recusada` sem `decidida_em` → viola `ck_reservas_decisao`.
-- [ ] Testes unitários de `status_efetivo` e de `filtro_status` na fronteira (`agora == data + inicio` já é `expirada`;
+- [x] Testes unitários de `status_efetivo` e de `filtro_status` na fronteira (`agora == data + inicio` já é `expirada`;
       um segundo antes, `pendente`), com o relógio controlado como nos testes atuais.
-- [ ] A busca pelo literal `ativa` entre aspas em `backend/app` só encontra o sinônimo obsoleto do filtro.
-- [ ] Suíte backend verde.
+- [x] A busca pelo literal `ativa` entre aspas em `backend/app` só encontra o sinônimo obsoleto do filtro.
+- [x] Suíte backend verde.
+
+## Comments
+
+### Forge, rodada 6 (2026-11-29)
+Migration `backend/alembic/versions/0004_aprovacao_reservas.py` (upgrade/downgrade como o §2); modelo com `STATUS_OCUPAM`, colunas, `criado_por`/`decidida_por` (joined), CHECKs, exclusão e índice parcial iguais (`alembic check`: nenhuma diferença). Regra única em `backend/app/services/status_reserva.py` (`status_efetivo`, `status_efetivo_sql`, `filtro_status`, `ocupa_horario_sql`, `expirar_vencidas`). Testes: `backend/tests/test_aprovacao_status.py` (migration com dados nos dois sentidos, restrições no banco, fronteira do relógio, varredura do literal `ativa` e de `status ==` cru). Suíte backend: 496 passed.
